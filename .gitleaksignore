@@ -1,0 +1,21 @@
+# Synthetic test fixtures in commit history (fake secrets used by unit tests in
+# this secret scanner). Current fixtures are marked with `gitleaks:allow`.
+3f2bdd31d13d58a3929851fa8e61355bd6c5d44d:crates/authkestra-vault-core/src/rules.rs:aws-access-token:543
+09767e8a71a146f0653bf75060180353a88177a0:crates/authkestra-vault-core/src/scanner.rs:private-key:521
+bc6e7c67ed6db9dda02a0e9d60a507b3bbeebdc6:crates/authkestra-vault-core/src/store.rs:stripe-access-token:134
+bc6e7c67ed6db9dda02a0e9d60a507b3bbeebdc6:crates/authkestra-vault-core/src/scanner.rs:stripe-access-token:205
+bc6e7c67ed6db9dda02a0e9d60a507b3bbeebdc6:crates/authkestra-vault-core/src/detector.rs:stripe-access-token:266
+bc6e7c67ed6db9dda02a0e9d60a507b3bbeebdc6:crates/authkestra-vault-core/src/detector.rs:stripe-access-token:291
+bc6e7c67ed6db9dda02a0e9d60a507b3bbeebdc6:crates/authkestra-vault-core/src/detector.rs:generic-api-key:279
+bc6e7c67ed6db9dda02a0e9d60a507b3bbeebdc6:crates/authkestra-vault-core/src/detector.rs:generic-api-key:301
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/scanner.rs:generic-api-key:490
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/scanner.rs:generic-api-key:522
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/scanner.rs:generic-api-key:538
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/scanner.rs:generic-api-key:562
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/scanner.rs:generic-api-key:592
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:private-key:414
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:generic-api-key:464
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:generic-api-key:489
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:generic-api-key:503
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:generic-api-key:511
+286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:aws-access-token:381

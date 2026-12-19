@@ -338,14 +338,14 @@ mod tests {
         let private_key = ssh_dir.join("id_ed25519");
         fs::write(
             &private_key,
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEKEYDATA\n-----END OPENSSH PRIVATE KEY-----\n",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEKEYDATA\n-----END OPENSSH PRIVATE KEY-----\n", // gitleaks:allow
         )
         .unwrap();
 
         // Even if a `.pub` file contained a private-key header, it must be
         // ignored because public keys are not secret material.
         let public_key = ssh_dir.join("id_ed25519.pub");
-        fs::write(&public_key, "-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap();
+        fs::write(&public_key, "-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap(); // gitleaks:allow
 
         assert_eq!(classify_file(&private_key), Some(FileKind::Generic));
         assert_eq!(classify_file(&public_key), None);
@@ -367,7 +367,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         fs::create_dir(root.join(".git")).unwrap();
-        fs::write(root.join(".env"), "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n").unwrap();
+        fs::write(root.join(".env"), "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n").unwrap(); // gitleaks:allow
 
         let (count, findings) = collect(&scan_config(root, 1_048_576));
 
@@ -390,7 +390,7 @@ mod tests {
             sha256_hex(&format!("{}:1:generic-env-secret", finding.file_path))
         );
         assert_eq!(finding.id.len(), 64);
-        assert!(!finding.masked_preview.contains("Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"));
+        assert!(!finding.masked_preview.contains("Ab9Kx3Qw8Lm2Tz6R5Vp8Yc")); // gitleaks:allow
     }
 
     #[test]
@@ -399,7 +399,7 @@ mod tests {
         let root = directory.path();
         fs::create_dir(root.join(".git")).unwrap();
         fs::write(root.join(".gitignore"), ".env\n").unwrap();
-        fs::write(root.join(".env"), "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n").unwrap();
+        fs::write(root.join(".env"), "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n").unwrap(); // gitleaks:allow
 
         let (count, findings) = collect(&scan_config(root, 1_048_576));
 
@@ -415,7 +415,7 @@ mod tests {
         let root = directory.path();
         fs::write(
             root.join(".mcp.json"),
-            r#"{"api_key": "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"}"#,
+            r#"{"api_key": "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"}"#, // gitleaks:allow
         )
         .unwrap();
 
@@ -439,7 +439,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(
             nested.join(".env"),
-            "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n",
+            "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n", // gitleaks:allow
         )
         .unwrap();
 
@@ -455,7 +455,7 @@ mod tests {
         let root = directory.path();
         fs::write(
             root.join("secrets.json"),
-            b"\0{\"api_key\": \"Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\"}\n",
+            b"\0{\"api_key\": \"Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\"}\n", // gitleaks:allow
         )
         .unwrap();
 
@@ -469,7 +469,7 @@ mod tests {
     fn skips_files_larger_than_the_configured_limit() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        fs::write(root.join(".env"), "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n").unwrap();
+        fs::write(root.join(".env"), "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n").unwrap(); // gitleaks:allow
 
         let (count, findings) = collect(&scan_config(root, 8));
 

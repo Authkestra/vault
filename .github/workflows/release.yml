@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Tag must match Cargo, tauri.conf.json and package.json versions
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -23,7 +25,7 @@ jobs:
           [ "$tag" = "$cargo" ] && [ "$tag" = "$tauri" ] && [ "$tag" = "$pkg" ]
       - name: Tag commit must be on the default branch
         run: |
-          git fetch origin master main 2>/dev/null || true
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
           git branch -r --contains "$GITHUB_SHA" | grep -Eq 'origin/(master|main)'
 
   test:
@@ -98,4 +100,4 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: ${{ join(fromJSON(steps.tauri.outputs.artifactPaths), '\n') }}
+          subject-path: ${{ join(fromJSON(steps.tauri.outputs.artifactPaths), fromJSON('"\n"')) }}
