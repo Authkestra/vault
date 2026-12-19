@@ -205,6 +205,9 @@ fn build_fix_action(finding: &Finding, kind: FixKind) -> Result<FixAction, Strin
                 .unwrap_or_else(|| finding.id.chars().take(16).collect());
             Ok(FixAction::MoveToKeyring {
                 finding_id: finding.id.clone(),
+                file_path: finding.file_path.clone(),
+                line_number: finding.line_number,
+                fingerprint: finding.fingerprint.clone(),
                 service: "authkestra-vault".to_owned(),
                 account,
             })
@@ -287,6 +290,7 @@ mod tests {
             severity: authkestra_vault_core::Severity::High,
             category: FindingCategory::HardcodedSecret,
             is_git_ignored: false,
+            is_git_tracked: false,
             snoozed: false,
         }
     }

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
+use crate::rules::{extract_secret_candidates, fingerprint_secret};
+
 pub use crate::models::{FixAction, FixPreview};
 
 #[derive(Debug, Error)]
@@ -37,6 +39,20 @@ pub enum FixError {
     UnsupportedSettings(PathBuf),
     #[error("unsupported fix: {0}")]
     Unsupported(String),
+    #[error("finding {finding_id} has no line number for keyring migration")]
+    MissingLineNumber { finding_id: String },
+    #[error("file changed since the scan: {path} has no line {line_number}")]
+    LineOutOfRange { path: PathBuf, line_number: usize },
+    #[error(
+        "file changed since the scan: secret at {path}:{line_number} no longer matches finding {finding_id}; re-scan before applying this fix"
+    )]
+    FileChangedSinceScan {
+        path: PathBuf,
+        line_number: usize,
+        finding_id: String,
+    },
+    #[error("cannot store secret in the OS keyring: {0}")]
+    Keyring(#[from] crate::keyring_store::KeyringError),
 }
 
 /// Build a preview for a V1 [`FixAction`] without modifying disk.
@@ -65,6 +81,7 @@ pub fn preview_fix(action: &FixAction) -> Result<FixPreview, FixError> {
             finding_id,
             service,
             account,
+            ..
         } => Ok(FixPreview {
             target_file: format!("keyring://{service}/{account}"),
             before_snippet: format!(
@@ -99,11 +116,106 @@ pub fn apply_fix(action: &FixAction) -> Result<(), FixError> {
         }
         FixAction::MoveToKeyring {
             finding_id,
+            file_path,
+            line_number,
+            fingerprint,
             service,
             account,
-        } => Err(FixError::Unsupported(format!(
-            "MoveToKeyring for finding {finding_id} (service '{service}', account '{account}') requires a raw secret value, which V1 never retains"
-        ))),
+        } => {
+            let line_number = line_number.ok_or_else(|| FixError::MissingLineNumber {
+                finding_id: finding_id.clone(),
+            })?;
+            apply_move_to_keyring(
+                finding_id,
+                Path::new(file_path),
+                line_number,
+                fingerprint,
+                service,
+                account,
+            )
+        }
+    }
+}
+
+/// Migrate one finding's secret into the OS keyring and replace it in place.
+///
+/// The raw secret is read from disk transiently, verified against the
+/// finding's fingerprint, stored in the keyring, and then replaced by a
+/// `keyring://<service>/<account>` reference. Raw values never enter errors,
+/// logs, SQLite, or the returned finding model.
+fn apply_move_to_keyring(
+    finding_id: &str,
+    path: &Path,
+    line_number: usize,
+    fingerprint: &str,
+    service: &str,
+    account: &str,
+) -> Result<(), FixError> {
+    let contents = fs::read_to_string(path).map_err(|source| FixError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let line_index = line_number
+        .checked_sub(1)
+        .ok_or_else(|| FixError::LineOutOfRange {
+            path: path.to_path_buf(),
+            line_number,
+        })?;
+    let target_line = contents
+        .split_inclusive('\n')
+        .nth(line_index)
+        .ok_or_else(|| FixError::LineOutOfRange {
+            path: path.to_path_buf(),
+            line_number,
+        })?;
+    let (line_body, line_ending) = split_line_ending(target_line);
+    let file_kind = crate::scanner::classify_file(path);
+    let raw = extract_secret_candidates(line_body, file_kind)
+        .into_iter()
+        .find(|candidate| fingerprint_secret(candidate) == fingerprint)
+        .ok_or_else(|| FixError::FileChangedSinceScan {
+            path: path.to_path_buf(),
+            line_number,
+            finding_id: finding_id.to_owned(),
+        })?;
+
+    if fingerprint_secret(&raw) != fingerprint {
+        return Err(FixError::FileChangedSinceScan {
+            path: path.to_path_buf(),
+            line_number,
+            finding_id: finding_id.to_owned(),
+        });
+    }
+
+    crate::keyring_store::set_secret(service, account, &raw)?;
+
+    let placeholder = format!("keyring://{service}/{account}");
+    let replaced_line = line_body.replacen(&raw, &placeholder, 1);
+    let mut after = String::with_capacity(contents.len() + placeholder.len());
+    for (index, piece) in contents.split_inclusive('\n').enumerate() {
+        if index == line_index {
+            after.push_str(&replaced_line);
+            after.push_str(line_ending);
+        } else {
+            after.push_str(piece);
+        }
+    }
+
+    apply_planned_fix(&PlannedFix {
+        path: path.to_path_buf(),
+        before: contents,
+        after,
+        changed: true,
+    })
+}
+
+fn split_line_ending(line: &str) -> (&str, &str) {
+    if let Some(body) = line.strip_suffix("\r\n") {
+        (body, "\r\n")
+    } else if let Some(body) = line.strip_suffix('\n') {
+        (body, "\n")
+    } else {
+        (line, "")
     }
 }
 
@@ -282,6 +394,7 @@ fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), FixError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keyring_store::test_support::use_mock_keyring;
 
     #[test]
     fn v1_gitignore_preview_and_apply_are_reversible_and_idempotent() {
@@ -406,24 +519,87 @@ mod tests {
     }
 
     #[test]
-    fn v1_move_to_keyring_preview_is_clear_and_apply_is_unsupported() {
+    fn move_to_keyring_preview_is_clear_and_apply_migrates_secret() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let secret = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx";
+        let original = format!("OTHER=keep\nOPENAI_API_KEY={secret}\nTRAILING=value\n");
+        fs::write(&env_file, &original).unwrap();
+
+        let service = "authkestra-vault-test-move";
+        let account = "openai-work";
         let action = FixAction::MoveToKeyring {
             finding_id: "finding-1".to_owned(),
-            service: "openai".to_owned(),
-            account: "work".to_owned(),
+            file_path: env_file.to_string_lossy().into_owned(),
+            line_number: Some(2),
+            fingerprint: fingerprint_secret(secret),
+            service: service.to_owned(),
+            account: account.to_owned(),
         };
 
         let preview = preview_fix(&action).unwrap();
-        assert!(preview.target_file.contains("openai"));
-        assert!(preview.target_file.contains("work"));
-        assert!(preview.after_snippet.contains("openai"));
-        assert!(preview.after_snippet.contains("work"));
-        assert!(!preview.after_snippet.contains("sk-"));
+        assert!(preview.target_file.contains(service));
+        assert!(preview.target_file.contains(account));
+        assert!(preview.after_snippet.contains(service));
+        assert!(preview.after_snippet.contains(account));
+        assert!(!preview.after_snippet.contains(secret));
+        assert_eq!(fs::read_to_string(&env_file).unwrap(), original);
+
+        apply_fix(&action).unwrap();
+
+        assert_eq!(
+            crate::keyring_store::get_secret(service, account)
+                .unwrap()
+                .as_deref(),
+            Some(secret)
+        );
+        let updated = fs::read_to_string(&env_file).unwrap();
+        assert_eq!(
+            updated,
+            format!("OTHER=keep\nOPENAI_API_KEY=keyring://{service}/{account}\nTRAILING=value\n")
+        );
+        assert!(!updated.contains(secret));
+        assert_eq!(
+            fs::read_to_string(directory.path().join(".env.bak")).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn move_to_keyring_rejects_a_file_changed_since_the_scan() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let scanned_secret = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx";
+        let current_secret = "sk-proj-ZyXwVuTsRqPoNmLkJiHgFeDc";
+        fs::write(&env_file, format!("OPENAI_API_KEY={current_secret}\n")).unwrap();
+
+        let service = "authkestra-vault-test-changed";
+        let account = "openai-work";
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-1".to_owned(),
+            file_path: env_file.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(scanned_secret),
+            service: service.to_owned(),
+            account: account.to_owned(),
+        };
 
         let error = apply_fix(&action).unwrap_err();
-        assert!(matches!(error, FixError::Unsupported(_)));
-        assert!(
-            error.to_string().contains("keyring") || error.to_string().contains("MoveToKeyring")
+        assert!(matches!(error, FixError::FileChangedSinceScan { .. }));
+        let message = error.to_string();
+        assert!(message.contains("changed since the scan"));
+        assert!(!message.contains(scanned_secret));
+        assert!(!message.contains(current_secret));
+        assert_eq!(
+            fs::read_to_string(&env_file).unwrap(),
+            format!("OPENAI_API_KEY={current_secret}\n")
+        );
+        assert!(!directory.path().join(".env.bak").exists());
+        assert_eq!(
+            crate::keyring_store::get_secret(service, account).unwrap(),
+            None
         );
     }
 }

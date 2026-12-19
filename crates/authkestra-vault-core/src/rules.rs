@@ -160,15 +160,11 @@ pub fn detect_line(line: &str, file_kind: FileKind) -> Vec<RuleMatch> {
     matches
 }
 
-/// Generic `KEY=VALUE` / `"KEY": "VALUE"` detection for env and agent configs.
-fn detect_generic_assignment(line: &str, file_kind: FileKind) -> Option<RuleMatch> {
-    let (category, severity) = match file_kind {
-        FileKind::Env => (FindingCategory::ExposedEnvFile, Severity::Medium),
-        FileKind::EnvExample => (FindingCategory::ExposedEnvFile, Severity::Low),
-        FileKind::AgentConfig => (FindingCategory::AgentConfigToken, Severity::Medium),
-        FileKind::Generic => return None,
-    };
-
+/// Parse a generic `KEY=VALUE` / `"KEY": "VALUE"` assignment.
+///
+/// Returns the key name and raw value for internal rule/fix processing. The
+/// raw value must not leave the caller's transient scope.
+fn parse_generic_assignment(line: &str) -> Option<(String, String)> {
     static ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
     let assignment = ASSIGNMENT.get_or_init(|| {
         Regex::new(
@@ -199,14 +195,52 @@ fn detect_generic_assignment(line: &str, file_kind: FileKind) -> Option<RuleMatc
         return None;
     }
 
+    Some((key.to_owned(), value.to_owned()))
+}
+
+/// Generic `KEY=VALUE` / `"KEY": "VALUE"` detection for env and agent configs.
+fn detect_generic_assignment(line: &str, file_kind: FileKind) -> Option<RuleMatch> {
+    let (category, severity) = match file_kind {
+        FileKind::Env => (FindingCategory::ExposedEnvFile, Severity::Medium),
+        FileKind::EnvExample => (FindingCategory::ExposedEnvFile, Severity::Low),
+        FileKind::AgentConfig => (FindingCategory::AgentConfigToken, Severity::Medium),
+        FileKind::Generic => return None,
+    };
+    let (key, value) = parse_generic_assignment(line)?;
+
     Some(RuleMatch {
         rule_id: "generic-env-secret",
         severity,
         category,
-        key_name: Some(key.to_owned()),
-        fingerprint: fingerprint_secret(value),
-        masked_preview: mask_secret(value),
+        key_name: Some(key),
+        fingerprint: fingerprint_secret(&value),
+        masked_preview: mask_secret(&value),
     })
+}
+
+/// Transiently extract raw secret candidates from a line for fixes.
+///
+/// This is crate-internal and exists only so `apply_fix` can verify a
+/// finding fingerprint before moving the exact matched value into the OS
+/// keyring. Callers must never persist, log, or include the returned values in
+/// error messages.
+pub(crate) fn extract_secret_candidates(line: &str, file_kind: Option<FileKind>) -> Vec<String> {
+    let mut candidates = Vec::new();
+    for rule in compiled_rules() {
+        for found in rule.regex.find_iter(line) {
+            let raw = found.as_str();
+            if !is_placeholder(raw) {
+                candidates.push(raw.to_owned());
+            }
+        }
+    }
+    if let Some(file_kind) = file_kind
+        && !matches!(file_kind, FileKind::Generic)
+        && let Some((_, value)) = parse_generic_assignment(line)
+    {
+        candidates.push(value);
+    }
+    candidates
 }
 
 /// Extract a nearby assignment/JSON key name for display, if any.
