@@ -8,7 +8,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
@@ -86,12 +85,12 @@ impl FindingStore {
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "INSERT INTO findings_state (id, fingerprint, snoozed, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
+             VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
              ON CONFLICT(id) DO UPDATE SET
                  fingerprint = excluded.fingerprint,
                  snoozed = excluded.snoozed,
                  updated_at = excluded.updated_at",
-            params![id, fingerprint, snoozed, Utc::now().to_rfc3339()],
+            params![id, fingerprint, snoozed],
         )?;
         Ok(())
     }

@@ -128,7 +128,7 @@ pub fn classify_file(path: &Path) -> Option<FileKind> {
         return Some(FileKind::AgentConfig);
     }
 
-    if (file_name == "credentials" && has_ancestor_directory(path, ".aws")) {
+    if file_name == "credentials" && has_ancestor_directory(path, ".aws") {
         return Some(FileKind::Generic);
     }
 
