@@ -374,7 +374,7 @@ mod tests {
             &stripe,
         );
 
-        let aws = "AKIAABCDEFGHIJKLMNOP";
+        let aws = "AKIAABCDEFGHIJKLMNOP"; // gitleaks:allow
         let matched = assert_specific_detection(
             &format!("AWS_ACCESS_KEY_ID={aws}"),
             FileKind::Env,
@@ -384,7 +384,7 @@ mod tests {
         );
         assert_eq!(matched.key_name.as_deref(), Some("AWS_ACCESS_KEY_ID"));
 
-        let github = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+        let github = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"; // gitleaks:allow
         assert_specific_detection(
             &format!("GITHUB_TOKEN={github}"),
             FileKind::Env,
@@ -393,7 +393,7 @@ mod tests {
             github,
         );
 
-        let slack = "xoxb-1234567890AbCdEfGh";
+        let slack = "xoxb-1234567890AbCdEfGh"; // gitleaks:allow
         let matched = assert_specific_detection(
             &format!("SLACK_TOKEN={slack}"),
             FileKind::Env,
@@ -407,10 +407,10 @@ mod tests {
     #[test]
     fn detects_private_key_headers_with_fixed_preview() {
         for header in [
-            "-----BEGIN PRIVATE KEY-----",
-            "-----BEGIN RSA PRIVATE KEY-----",
-            "-----BEGIN EC PRIVATE KEY-----",
-            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----",         // gitleaks:allow
+            "-----BEGIN RSA PRIVATE KEY-----",     // gitleaks:allow
+            "-----BEGIN EC PRIVATE KEY-----",      // gitleaks:allow
+            "-----BEGIN OPENSSH PRIVATE KEY-----", // gitleaks:allow
         ] {
             let matched = assert_specific_detection(
                 header,
@@ -452,12 +452,12 @@ mod tests {
         ] {
             assert!(is_placeholder(value), "expected placeholder: {value}");
         }
-        assert!(!is_placeholder("Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"));
+        assert!(!is_placeholder("Ab9Kx3Qw8Lm2Tz6R5Vp8Yc")); // gitleaks:allow
     }
 
     #[test]
     fn generic_env_secret_is_medium_in_env_and_low_in_env_example() {
-        let secret = "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc";
+        let secret = "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"; // gitleaks:allow
         assert!(shannon_entropy(secret) >= 3.5);
         let line = format!("CUSTOM_API_KEY={secret}");
 
@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn generic_json_assignment_in_agent_config_is_agent_config_token() {
-        let secret = "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc";
+        let secret = "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"; // gitleaks:allow
         let line = format!(r#"{{"api_key": "{secret}"}}"#);
         let matches = detect_line(&line, FileKind::AgentConfig);
         assert_eq!(matches.len(), 1);
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn generic_rule_is_disabled_for_generic_files() {
-        let secret = "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc";
+        let secret = "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"; // gitleaks:allow
         assert!(detect_line(&format!("CUSTOM_API_KEY={secret}"), FileKind::Generic).is_empty());
     }
 
@@ -504,7 +504,7 @@ mod tests {
     fn generic_rule_rejects_low_entropy_and_short_values() {
         assert!(detect_line("API_KEY=aaaaaaaaaaaaaaaaaaaa", FileKind::Env).is_empty());
         assert!(detect_line("API_KEY=abababababababababab", FileKind::Env).is_empty());
-        assert!(detect_line("API_KEY=Ab3dE5fG7hI9", FileKind::Env).is_empty());
+        assert!(detect_line("API_KEY=Ab3dE5fG7hI9", FileKind::Env).is_empty()); // gitleaks:allow
     }
 
     #[test]
@@ -540,7 +540,7 @@ mod tests {
                 "len {len} reveals {revealed}: {masked}"
             );
         }
-        assert_eq!(mask_secret("AKIAABCDEFGHIJKLMNOP"), "AKIA...MNOP");
+        assert_eq!(mask_secret("AKIAABCDEFGHIJKLMNOP"), "AKIA...MNOP"); // gitleaks:allow
     }
 
     #[test]
