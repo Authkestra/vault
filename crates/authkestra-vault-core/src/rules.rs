@@ -233,34 +233,30 @@ fn extract_key_name(line: &str, match_start: usize) -> Option<String> {
 
 /// Mask a secret for display, never returning the raw input.
 ///
-/// Short values (8 bytes or fewer) become `"****"`. Longer values retain a
-/// short prefix (4–7 characters, or up to the first `-`/`_` when that prefix
-/// is 4–8 characters) and the last 4 characters, separated by `"..."`.
+/// Values shorter than 16 characters are fully hidden (`"****"`): revealing a
+/// prefix and suffix of a short secret leaks most of it. Longer values keep a
+/// prefix (up to the first `-`/`_` when that is 4–8 characters, else 7) and the
+/// last 4 characters, but the revealed part is capped at 40% of the secret.
 pub fn mask_secret(raw: &str) -> String {
-    if raw.len() <= 8 {
-        return "****".to_owned();
-    }
+    const MIN_MASKABLE_LEN: usize = 16;
+    const SUFFIX_LEN: usize = 4;
 
     let chars: Vec<char> = raw.chars().collect();
     let len = chars.len();
-    if len <= 8 {
+    if len < MIN_MASKABLE_LEN {
         return "****".to_owned();
     }
 
-    let default_prefix_len = if len >= 12 { 7 } else { 4 };
-    let separator_prefix_len = chars
+    let preferred_prefix = chars
         .iter()
         .position(|&c| c == '-' || c == '_')
-        .filter(|&index| (4..=8).contains(&index) && index + 4 < len);
+        .filter(|&index| (4..=8).contains(&index))
+        .unwrap_or(7);
+    let max_revealed = len * 2 / 5;
+    let prefix_len = preferred_prefix.min(max_revealed.saturating_sub(SUFFIX_LEN));
 
-    // `.min(len - 5)` guarantees at least one character stays hidden between
-    // the prefix and suffix.
-    let prefix_len = separator_prefix_len
-        .unwrap_or(default_prefix_len)
-        .min(len - 5);
     let prefix: String = chars[..prefix_len].iter().collect();
-    let suffix: String = chars[len - 4..].iter().collect();
-
+    let suffix: String = chars[len - SUFFIX_LEN..].iter().collect();
     format!("{prefix}...{suffix}")
 }
 
@@ -513,7 +509,15 @@ mod tests {
 
     #[test]
     fn mask_secret_masks_short_and_long_values() {
-        for raw in ["", "a", "short", "12345678"] {
+        for raw in [
+            "",
+            "a",
+            "short",
+            "12345678",
+            "123456789",
+            "AbCdEfGhIjK",
+            "123456789012345",
+        ] {
             assert_eq!(mask_secret(raw), "****");
             assert_ne!(mask_secret(raw), raw);
         }
@@ -526,10 +530,17 @@ mod tests {
         assert!(masked.contains("..."));
         assert!(masked.ends_with("UvWx"));
 
-        let raw_nine = "123456789";
-        let masked_nine = mask_secret(raw_nine);
-        assert_ne!(masked_nine, raw_nine);
-        assert_eq!(masked_nine, "1234...6789");
+        // The revealed part never exceeds 40% of the secret.
+        for len in 16..=64 {
+            let raw: String = (0..len).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+            let masked = mask_secret(&raw);
+            let revealed = masked.chars().filter(|&c| c != '.').count();
+            assert!(
+                revealed * 5 <= len * 2,
+                "len {len} reveals {revealed}: {masked}"
+            );
+        }
+        assert_eq!(mask_secret("AKIAABCDEFGHIJKLMNOP"), "AKIA...MNOP");
     }
 
     #[test]
