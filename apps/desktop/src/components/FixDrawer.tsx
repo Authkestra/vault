@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { homeDir } from "@tauri-apps/api/path";
-import type { Finding, FixAction, FixPreview } from "../types";
+import type { Finding, FixKind, FixPreview, FixRequest } from "../types";
 import { buildUnifiedDiff, type UnifiedDiff } from "../lib/diff";
 import {
   CATEGORY_LABELS,
@@ -9,14 +8,7 @@ import {
   SEVERITY_DOT_CLASSES,
   SEVERITY_LABELS,
 } from "../lib/findings";
-import {
-  claudeDenyRule,
-  errorMessage,
-  gitignorePattern,
-  joinPath,
-  parentDirectory,
-  truncate,
-} from "../lib/utils";
+import { errorMessage, truncate } from "../lib/utils";
 
 interface FixDrawerProps {
   finding: Finding | null;
@@ -25,7 +17,7 @@ interface FixDrawerProps {
   onResolved: (id: string) => void;
 }
 
-const ACTION_TITLES: Record<FixAction["action"], string> = {
+const ACTION_TITLES: Record<FixKind, string> = {
   add_to_gitignore: "Add to .gitignore",
   add_claude_deny_rule: "Add Claude Code deny rule",
   move_to_keyring: "Move to OS keyring",
@@ -45,7 +37,6 @@ export default function FixDrawer({
   onClose,
   onResolved,
 }: FixDrawerProps) {
-  const [homeDirectory, setHomeDirectory] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [preview, setPreview] = useState<FixPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -59,68 +50,31 @@ export default function FixDrawer({
   const selectedIndexRef = useRef(selectedIndex);
   selectedIndexRef.current = selectedIndex;
 
-  useEffect(() => {
-    let cancelled = false;
-
-    homeDir()
-      .then((directory) => {
-        if (!cancelled) {
-          setHomeDirectory(directory);
-        }
-      })
-      .catch(() => {
-        // Keep the literal `~/.claude/settings.json` fallback; the preview
-        // below surfaces a readable error if the path cannot be resolved.
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const actions = useMemo<FixAction[]>(() => {
+  const actions = useMemo<FixRequest[]>(() => {
     if (!finding) {
       return [];
     }
 
-    const next: FixAction[] = [];
+    const next: FixRequest[] = [];
 
     // `is_git_ignored` is the only gate for this action: every category
     // (including a HardcodedSecret inside an env file) still offers it.
     if (!finding.is_git_ignored) {
-      next.push({
-        action: "add_to_gitignore",
-        repo_root: parentDirectory(finding.file_path),
-        pattern: gitignorePattern(finding.file_path),
-      });
+      next.push({ finding_id: finding.id, kind: "add_to_gitignore" });
     }
 
-    next.push({
-      action: "add_claude_deny_rule",
-      settings_path: homeDirectory
-        ? joinPath(homeDirectory, ".claude", "settings.json")
-        : "~/.claude/settings.json",
-      rule: claudeDenyRule(finding.file_path),
-    });
-
-    next.push({
-      action: "move_to_keyring",
-      finding_id: finding.id,
-      service: "authkestra-vault",
-      account: finding.key_name ?? finding.id.slice(0, 16),
-    });
+    next.push({ finding_id: finding.id, kind: "add_claude_deny_rule" });
+    next.push({ finding_id: finding.id, kind: "move_to_keyring" });
 
     return next;
-  }, [finding, homeDirectory]);
+  }, [finding]);
 
   const selectedAction = actions[selectedIndex] ?? null;
   const denyAction = useMemo(
-    () =>
-      actions.find((action) => action.action === "add_claude_deny_rule") ??
-      null,
+    () => actions.find((action) => action.kind === "add_claude_deny_rule") ?? null,
     [actions],
   );
-  const isPreviewOnly = selectedAction?.action === "move_to_keyring";
+  const isPreviewOnly = selectedAction?.kind === "move_to_keyring";
   const previewUnchanged =
     preview !== null && preview.before_snippet === preview.after_snippet;
   const unifiedDiff = useMemo(
@@ -140,7 +94,7 @@ export default function FixDrawer({
     let cancelled = false;
     setDenyRuleApplied(false);
 
-    invoke<FixPreview>("preview_fix", { action: denyAction })
+    invoke<FixPreview>("preview_fix", { request: denyAction })
       .then((result) => {
         if (cancelled) {
           return;
@@ -150,7 +104,7 @@ export default function FixDrawer({
 
         if (alreadyApplied && !userSelectedAction.current) {
           const nextIndex = actions.findIndex(
-            (action) => action.action !== "add_claude_deny_rule",
+            (action) => action.kind !== "add_claude_deny_rule",
           );
           if (
             nextIndex !== -1 &&
@@ -189,7 +143,7 @@ export default function FixDrawer({
     setPreviewError(null);
     setPreviewLoading(true);
 
-    invoke<FixPreview>("preview_fix", { action: selectedAction })
+    invoke<FixPreview>("preview_fix", { request: selectedAction })
       .then((result) => {
         if (!cancelled) {
           setPreview(result);
@@ -249,7 +203,7 @@ export default function FixDrawer({
     if (
       !selectedAction ||
       !findingId ||
-      selectedAction.action === "move_to_keyring" ||
+      selectedAction.kind === "move_to_keyring" ||
       previewUnchanged
     ) {
       return;
@@ -259,7 +213,7 @@ export default function FixDrawer({
     setApplyError(null);
 
     try {
-      await invoke("apply_fix", { action: selectedAction });
+      await invoke("apply_fix", { request: selectedAction });
       setApplied(true);
       onResolved(findingId);
     } catch (cause) {
@@ -370,7 +324,7 @@ export default function FixDrawer({
                 const selected = index === selectedIndex;
                 return (
                   <button
-                    key={action.action}
+                    key={action.kind}
                     type="button"
                     aria-pressed={selected}
                     onClick={() => selectAction(index)}
@@ -395,15 +349,15 @@ export default function FixDrawer({
                         )}
                       </span>
                       <span className="text-sm font-medium text-neutral-100">
-                        {ACTION_TITLES[action.action]}
+                        {ACTION_TITLES[action.kind]}
                       </span>
-                      {action.action === "add_claude_deny_rule" &&
+                      {action.kind === "add_claude_deny_rule" &&
                         denyRuleApplied && (
                           <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                             Applied
                           </span>
                         )}
-                      {action.action === "move_to_keyring" && (
+                      {action.kind === "move_to_keyring" && (
                         <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                           Preview only
                         </span>
@@ -412,11 +366,6 @@ export default function FixDrawer({
                     <p className="mt-1 pl-5 text-xs text-neutral-400">
                       {describeAction(action)}
                     </p>
-                    {action.action === "add_claude_deny_rule" && (
-                      <p className="mt-1 break-all pl-5 font-mono text-[10px] text-neutral-500">
-                        {action.settings_path}
-                      </p>
-                    )}
                   </button>
                 );
               })}
@@ -555,34 +504,34 @@ export default function FixDrawer({
   );
 }
 
-function describeAction(action: FixAction): string {
-  switch (action.action) {
+function describeAction(action: FixRequest): string {
+  switch (action.kind) {
     case "add_to_gitignore":
-      return `Append “${action.pattern}” to ${joinPath(action.repo_root, ".gitignore")} so it cannot be committed.`;
+      return "Append this file’s pattern to the repository’s .gitignore so it cannot be committed.";
     case "add_claude_deny_rule":
-      return `Add “${action.rule}” to permissions.deny so Claude Code cannot read this file.`;
+      return "Add a matching deny rule to ~/.claude/settings.json so Claude Code cannot read this file.";
     case "move_to_keyring":
       return "V1 never retains the raw secret, so this action can be previewed but not applied.";
   }
 }
 
-function changeSummary(action: FixAction, unchanged: boolean): string {
+function changeSummary(action: FixRequest, unchanged: boolean): string {
   if (unchanged) {
-    switch (action.action) {
+    switch (action.kind) {
       case "add_to_gitignore":
-        return `.gitignore already lists "${action.pattern}"`;
+        return ".gitignore already lists this file";
       case "add_claude_deny_rule":
-        return `permissions.deny already contains "${action.rule}"`;
+        return "permissions.deny already blocks this file";
       case "move_to_keyring":
         return "This secret is already stored in the OS keyring";
     }
   }
 
-  switch (action.action) {
+  switch (action.kind) {
     case "add_to_gitignore":
-      return `Appends "${action.pattern}" to .gitignore`;
+      return "Appends this file’s pattern to .gitignore";
     case "add_claude_deny_rule":
-      return `Adds "${action.rule}" to permissions.deny`;
+      return "Adds a deny rule to permissions.deny";
     case "move_to_keyring":
       return "Moves this secret to the OS keyring (preview only)";
   }

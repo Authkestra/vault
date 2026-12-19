@@ -34,10 +34,15 @@ export interface ScanConfig {
   max_file_size_bytes: number;
 }
 
-export type FixAction =
-  | { action: "add_to_gitignore"; repo_root: string; pattern: string }
-  | { action: "add_claude_deny_rule"; settings_path: string; rule: string }
-  | { action: "move_to_keyring"; finding_id: string; service: string; account: string };
+export type FixKind =
+  | "add_to_gitignore"
+  | "add_claude_deny_rule"
+  | "move_to_keyring";
+
+export interface FixRequest {
+  finding_id: string;
+  kind: FixKind;
+}
 
 export interface FixPreview {
   target_file: string;
