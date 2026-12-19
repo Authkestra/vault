@@ -1,0 +1,13 @@
+[package]
+name = "authkestra-vault-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+authkestra-vault-core = { path = "../../crates/authkestra-vault-core" }
+serde.workspace = true
+tauri = { version = "2", features = [] }
