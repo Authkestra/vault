@@ -228,6 +228,12 @@ function FindingRow({ finding, pending, onFix, onSnooze }: FindingRowProps) {
         <span className="rounded bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] text-neutral-500">
           {finding.rule_id}
         </span>
+        {finding.is_git_tracked && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10px] font-medium text-red-300">
+            <WarningIcon />
+            Tracked in Git
+          </span>
+        )}
         {!finding.is_git_ignored && (
           <span className="inline-flex items-center gap-1 rounded-full border border-orange-500/40 bg-orange-500/10 px-2 py-0.5 text-[10px] font-medium text-orange-300">
             <WarningIcon />

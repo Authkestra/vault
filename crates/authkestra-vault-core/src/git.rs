@@ -1,12 +1,16 @@
-//! Git hygiene helpers: repository discovery and ignore checks.
+//! Git hygiene helpers: repository discovery, ignore checks and tracked-file
+//! detection.
 //!
 //! The scanner uses [`check_git_ignored`] to distinguish environment files
-//! that are safely ignored by Git from files that are exposed to a commit.
-//! Everything is resolved locally: no `git` process is spawned, so the check
-//! also works for bare `.git` directories created in tests and for worktrees
-//! whose `.git` is a pointer file.
+//! that are safely ignored by Git from files that are exposed to a commit, and
+//! [`check_git_tracked`] to detect secrets that are already tracked even after
+//! a later `.gitignore` rule was added. Ignore checks are resolved locally
+//! without spawning `git`, so they also work for bare `.git` directories
+//! created in tests and for worktrees whose `.git` is a pointer file.
+//! Tracked-file detection delegates to `git ls-files`.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use ignore::gitignore::GitignoreBuilder;
 
@@ -60,6 +64,35 @@ pub fn check_git_ignored(path: &Path) -> bool {
     }
 
     false
+}
+
+/// Return `true` when `path` is currently tracked by Git.
+///
+/// A file can remain tracked even after it is added to `.gitignore`: ignore
+/// rules only affect untracked files. Returns `false` outside a repository,
+/// for untracked paths, or when `git` cannot be run.
+pub fn check_git_tracked(path: &Path) -> bool {
+    let Some(root) = find_git_root(path) else {
+        return false;
+    };
+    let Ok(relative) = path.strip_prefix(&root) else {
+        return false;
+    };
+    if relative.as_os_str().is_empty() {
+        return false;
+    }
+
+    Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .arg("ls-files")
+        .arg("--error-unmatch")
+        .arg(relative)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.code() == Some(0))
 }
 
 /// Evaluate one ignore file against `path`.
@@ -136,6 +169,39 @@ mod tests {
 
         fs::write(root.join(".gitignore"), ".env\n").unwrap();
         assert!(check_git_ignored(&file));
+    }
+
+    #[test]
+    fn detects_tracked_files_even_after_they_are_gitignored() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed: {status}");
+        };
+
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Authkestra Test"]);
+
+        let file = root.join(".env");
+        fs::write(&file, "SECRET=1\n").unwrap();
+        run(&["add", ".env"]);
+        run(&["commit", "-q", "-m", "add env"]);
+        assert!(check_git_tracked(&file));
+
+        fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        assert!(check_git_ignored(&file));
+        assert!(check_git_tracked(&file));
+
+        let untracked = root.join("untracked.env");
+        fs::write(&untracked, "SECRET=2\n").unwrap();
+        assert!(!check_git_tracked(&untracked));
     }
 
     #[test]

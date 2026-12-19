@@ -47,6 +47,8 @@ pub struct Finding {
     pub severity: Severity,
     pub category: FindingCategory,
     pub is_git_ignored: bool,
+    #[serde(default)]
+    pub is_git_tracked: bool,
     pub snoozed: bool,
 }
 
@@ -81,6 +83,9 @@ pub enum FixAction {
     },
     MoveToKeyring {
         finding_id: String,
+        file_path: String,
+        line_number: Option<usize>,
+        fingerprint: String,
         service: String,
         account: String,
     },
