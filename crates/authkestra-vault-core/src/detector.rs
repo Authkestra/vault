@@ -51,20 +51,21 @@ pub(crate) fn detect_line(line: &str, path: &Path) -> Vec<Finding> {
         }
     }
 
-    if let Some((key_name, value)) = sensitive_assignment(line) {
-        if !is_placeholder(&value) && value.len() >= 8 {
-            let rule_id = if entropy(&value) >= 3.2 && value.len() >= 16 {
-                "high-entropy-assignment"
-            } else {
-                "sensitive-assignment"
-            };
-            let mut secret = SecretMatch {
-                value,
-                key_name,
-                rule_id: rule_id.to_owned(),
-            };
-            push_finding(&mut findings, &path_label, &mut secret, is_low_context);
-        }
+    if let Some((key_name, value)) = sensitive_assignment(line)
+        && !is_placeholder(&value)
+        && value.len() >= 8
+    {
+        let rule_id = if entropy(&value) >= 3.2 && value.len() >= 16 {
+            "high-entropy-assignment"
+        } else {
+            "sensitive-assignment"
+        };
+        let mut secret = SecretMatch {
+            value,
+            key_name,
+            rule_id: rule_id.to_owned(),
+        };
+        push_finding(&mut findings, &path_label, &mut secret, is_low_context);
     }
 
     findings.sort_by(|left, right| left.fingerprint.cmp(&right.fingerprint));

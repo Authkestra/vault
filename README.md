@@ -40,3 +40,10 @@ and snooze state.
 
 The initial release does not yet migrate credentials into the OS keyring or
 provide an unmasked reveal action. Findings stay masked by default.
+
+## License
+
+Authkestra Vault uses a split Open-Core license: the core library in
+`crates/authkestra-vault-core` is dual-licensed under `MIT OR Apache-2.0`, and
+the desktop application in `apps/desktop` is licensed under `FSL-1.1-MIT`. See
+[`LICENSE.md`](LICENSE.md) for details.

@@ -151,10 +151,10 @@ pub fn detect_line(line: &str, file_kind: FileKind) -> Vec<RuleMatch> {
         }
     }
 
-    if matches.is_empty() {
-        if let Some(generic) = detect_generic_assignment(line, file_kind) {
-            matches.push(generic);
-        }
+    if matches.is_empty()
+        && let Some(generic) = detect_generic_assignment(line, file_kind)
+    {
+        matches.push(generic);
     }
 
     matches

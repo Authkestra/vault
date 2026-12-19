@@ -317,12 +317,11 @@ fn plan_claude_deny_fix(path: &Path, rule: &str) -> Result<PlannedFix, FixError>
     }
 
     deny_array.push(Value::String(rule.to_owned()));
-    let mut after = serde_json::to_string_pretty(&document).map_err(|source| {
-        FixError::SerializeJson {
+    let mut after =
+        serde_json::to_string_pretty(&document).map_err(|source| FixError::SerializeJson {
             path: path.to_path_buf(),
             source,
-        }
-    })?;
+        })?;
     after.push('\n');
     Ok(PlannedFix {
         path: path.to_path_buf(),
@@ -335,9 +334,7 @@ fn plan_claude_deny_fix(path: &Path, rule: &str) -> Result<PlannedFix, FixError>
 fn read_optional_string(path: &Path) -> Result<(String, bool), FixError> {
     match fs::read_to_string(path) {
         Ok(contents) => Ok((contents, true)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok((String::new(), false))
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), false)),
         Err(source) => Err(FixError::Read {
             path: path.to_path_buf(),
             source,
@@ -358,7 +355,10 @@ fn apply_planned_fix(plan: &PlannedFix) -> Result<(), FixError> {
 }
 
 fn ensure_parent_directory(path: &Path) -> Result<(), FixError> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         fs::create_dir_all(parent).map_err(|source| FixError::Write {
             path: parent.to_path_buf(),
             source,
@@ -770,7 +770,10 @@ mod tests {
         assert_eq!(fs::read_to_string(&gitignore).unwrap(), "target/\n");
 
         apply_fix(&action).unwrap();
-        assert_eq!(fs::read_to_string(&gitignore).unwrap(), preview.after_snippet);
+        assert_eq!(
+            fs::read_to_string(&gitignore).unwrap(),
+            preview.after_snippet
+        );
         assert_eq!(
             fs::read_to_string(repo_root.join(".gitignore.bak")).unwrap(),
             "target/\n"
@@ -800,13 +803,18 @@ mod tests {
         assert!(!settings.exists());
 
         apply_fix(&action).unwrap();
-        let applied: Value =
-            serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        let applied: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(
             applied["permissions"]["deny"],
             serde_json::json!(["Read(.env*)"])
         );
-        assert!(!directory.path().join(".claude").join("settings.json.bak").exists());
+        assert!(
+            !directory
+                .path()
+                .join(".claude")
+                .join("settings.json.bak")
+                .exists()
+        );
 
         apply_fix(&action).unwrap();
         let reapplied: Value =
@@ -821,8 +829,7 @@ mod tests {
     fn v1_claude_deny_preserves_existing_keys_and_creates_backup() {
         let directory = tempfile::tempdir().unwrap();
         let settings = directory.path().join("settings.json");
-        let original =
-            r#"{"theme":"dark","permissions":{"allow":["Read(src/**)"],"deny":["Read(secrets/**)"]}}"#;
+        let original = r#"{"theme":"dark","permissions":{"allow":["Read(src/**)"],"deny":["Read(secrets/**)"]}}"#;
         fs::write(&settings, original).unwrap();
         let action = FixAction::AddClaudeDenyRule {
             settings_path: settings.to_string_lossy().into_owned(),
@@ -847,8 +854,7 @@ mod tests {
             fs::read_to_string(directory.path().join("settings.json.bak")).unwrap(),
             original
         );
-        let applied: Value =
-            serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        let applied: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(applied["theme"], "dark");
         assert_eq!(
             applied["permissions"]["allow"],
@@ -885,6 +891,8 @@ mod tests {
 
         let error = apply_fix(&action).unwrap_err();
         assert!(matches!(error, FixError::Unsupported(_)));
-        assert!(error.to_string().contains("keyring") || error.to_string().contains("MoveToKeyring"));
+        assert!(
+            error.to_string().contains("keyring") || error.to_string().contains("MoveToKeyring")
+        );
     }
 }

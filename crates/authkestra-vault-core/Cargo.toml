@@ -2,10 +2,9 @@
 name = "authkestra-vault-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 
 [dependencies]
-chrono.workspace = true
 dirs.workspace = true
 hex.workspace = true
 ignore.workspace = true

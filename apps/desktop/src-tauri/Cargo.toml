@@ -2,7 +2,8 @@
 name = "authkestra-vault-desktop"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "FSL-1.1-MIT"
+publish = false
 
 [lib]
 name = "app_lib"
