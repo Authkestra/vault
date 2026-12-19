@@ -128,7 +128,13 @@ pub fn classify_file(path: &Path) -> Option<FileKind> {
         return Some(FileKind::AgentConfig);
     }
 
-    if file_name == "credentials" && has_ancestor_directory(path, ".aws") {
+    if (file_name == "credentials" && has_ancestor_directory(path, ".aws")) {
+        return Some(FileKind::Generic);
+    }
+
+    // Extensionless SSH private keys (`~/.ssh/id_rsa`, `id_ed25519`,
+    // `id_ecdsa`, `id_dsa`); their `.pub` companions are public material.
+    if file_name.starts_with("id_") && !file_name.ends_with(".pub") {
         return Some(FileKind::Generic);
     }
 
@@ -468,6 +474,26 @@ mod tests {
             Some(FileKind::Generic)
         );
         assert_eq!(
+            classify_file(Path::new("/home/user/.ssh/id_rsa")),
+            Some(FileKind::Generic)
+        );
+        assert_eq!(
+            classify_file(Path::new("/home/user/.ssh/id_ed25519")),
+            Some(FileKind::Generic)
+        );
+        assert_eq!(
+            classify_file(Path::new("/home/user/.ssh/id_ecdsa")),
+            Some(FileKind::Generic)
+        );
+        assert_eq!(
+            classify_file(Path::new("/home/user/.ssh/id_dsa")),
+            Some(FileKind::Generic)
+        );
+        assert_eq!(
+            classify_file(Path::new("/home/user/.ssh/id_ed25519.pub")),
+            None
+        );
+        assert_eq!(
             classify_file(Path::new("/repo/config.yaml")),
             Some(FileKind::Generic)
         );
@@ -480,6 +506,40 @@ mod tests {
             Some(FileKind::Generic)
         );
         assert_eq!(classify_file(Path::new("/repo/README.md")), None);
+    }
+
+    #[test]
+    fn detects_extensionless_ssh_private_keys_and_ignores_public_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let ssh_dir = root.join(".ssh");
+        fs::create_dir_all(&ssh_dir).unwrap();
+
+        let private_key = ssh_dir.join("id_ed25519");
+        fs::write(
+            &private_key,
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEKEYDATA\n-----END OPENSSH PRIVATE KEY-----\n",
+        )
+        .unwrap();
+
+        // Even if a `.pub` file contained a private-key header, it must be
+        // ignored because public keys are not secret material.
+        let public_key = ssh_dir.join("id_ed25519.pub");
+        fs::write(&public_key, "-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap();
+
+        assert_eq!(classify_file(&private_key), Some(FileKind::Generic));
+        assert_eq!(classify_file(&public_key), None);
+
+        let (count, findings) = collect(&scan_config(root, 1_048_576));
+
+        assert_eq!(count, 1);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule_id, "private-key-header");
+        assert_eq!(
+            findings[0].category,
+            crate::models::FindingCategory::PrivateKeyFile
+        );
+        assert_eq!(findings[0].file_path, private_key.to_string_lossy());
     }
 
     #[test]
