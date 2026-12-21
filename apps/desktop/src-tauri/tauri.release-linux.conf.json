@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/bin/akv": "../../../target/release/akv"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/bin/akv": "../../../target/release/akv"
+        }
+      }
+    }
+  }
+}
