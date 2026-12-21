@@ -65,6 +65,44 @@ pub struct ApplyFixResult {
     pub pending_vault_meta: Option<PendingVaultMeta>,
 }
 
+/// Result returned by [`check_keyring_status`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyringStatus {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Return the user's home directory independent of editable scan scopes.
+#[tauri::command]
+pub fn get_home_dir() -> Option<String> {
+    dirs::home_dir().map(path_to_string)
+}
+
+/// Probe OS keyring availability without storing or modifying any secret.
+#[tauri::command]
+pub async fn check_keyring_status() -> Result<KeyringStatus, String> {
+    tauri::async_runtime::spawn_blocking(check_keyring_status_inner)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn check_keyring_status_inner() -> KeyringStatus {
+    match authkestra_vault_core::keyring_store::get_secret(
+        authkestra_vault_core::DEFAULT_KEYRING_SERVICE,
+        "__akv_health_probe__",
+    ) {
+        Ok(_) => KeyringStatus {
+            available: true,
+            detail: None,
+        },
+        Err(error) => KeyringStatus {
+            available: false,
+            detail: Some(error.to_string()),
+        },
+    }
+}
+
 /// Return the default scan roots that exist on disk.
 ///
 /// Candidate directories are `~/dev`, `~/projects`, `~/workspace`, `~/.claude`,
@@ -976,5 +1014,21 @@ mod tests {
         // Retrying delete clears the stale metadata row even though keyring entry is gone.
         delete_vault_secret_in_store(&store, service.clone(), account.clone()).unwrap();
         assert!(store.get_secret_meta(&service, &account).unwrap().is_none());
+    }
+
+    #[test]
+    fn check_keyring_status_reports_available_without_mutating_keyring() {
+        authkestra_vault_core::keyring_store::test_support::use_mock_keyring();
+        let status = check_keyring_status_inner();
+        assert!(status.available);
+        assert!(status.detail.is_none());
+        assert_eq!(
+            authkestra_vault_core::keyring_store::get_secret(
+                authkestra_vault_core::DEFAULT_KEYRING_SERVICE,
+                "__akv_health_probe__",
+            )
+            .unwrap(),
+            None
+        );
     }
 }

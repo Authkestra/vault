@@ -55,8 +55,10 @@ export function buildUnifiedDiff(
   before: string,
   after: string,
   contextLines = 3,
+  lineOffset = 0,
 ): UnifiedDiff {
-  const entries = diffEntries(splitLines(before), splitLines(after));
+  const safeOffset = Math.max(0, Math.floor(lineOffset));
+  const entries = diffEntries(splitLines(before), splitLines(after), safeOffset);
 
   let additions = 0;
   let deletions = 0;
@@ -103,7 +105,7 @@ export function buildUnifiedDiff(
     const hunkEntries = entries.slice(range.start, range.end + 1);
     rows.push({
       type: "hunk",
-      header: formatHunkHeader(entries, range.start, hunkEntries),
+      header: formatHunkHeader(entries, range.start, hunkEntries, safeOffset),
     });
     rows.push(...hunkEntries);
     previousEnd = range.end;
@@ -119,7 +121,11 @@ export function buildUnifiedDiff(
   return { rows, additions, deletions, changed: true };
 }
 
-function diffEntries(oldLines: string[], newLines: string[]): DiffLine[] {
+function diffEntries(
+  oldLines: string[],
+  newLines: string[],
+  lineOffset = 0,
+): DiffLine[] {
   // Trim the common prefix and suffix so typical single-line edits in large
   // files only build an LCS table for the changed middle section.
   let prefix = 0;
@@ -145,16 +151,23 @@ function diffEntries(oldLines: string[], newLines: string[]): DiffLine[] {
   for (let index = 0; index < prefix; index += 1) {
     entries.push({
       type: "context",
-      oldLine: index + 1,
-      newLine: index + 1,
+      oldLine: lineOffset + index + 1,
+      newLine: lineOffset + index + 1,
       text: oldLines[index],
     });
   }
 
-  entries.push(...diffMiddle(oldMiddle, newMiddle, prefix + 1, prefix + 1));
+  entries.push(
+    ...diffMiddle(
+      oldMiddle,
+      newMiddle,
+      lineOffset + prefix + 1,
+      lineOffset + prefix + 1,
+    ),
+  );
 
-  const suffixOldStart = prefix + oldMiddle.length + 1;
-  const suffixNewStart = prefix + newMiddle.length + 1;
+  const suffixOldStart = lineOffset + prefix + oldMiddle.length + 1;
+  const suffixNewStart = lineOffset + prefix + newMiddle.length + 1;
   for (let index = 0; index < suffix; index += 1) {
     entries.push({
       type: "context",
@@ -296,9 +309,10 @@ function formatHunkHeader(
   entries: DiffLine[],
   startIndex: number,
   hunkEntries: DiffLine[],
+  lineOffset = 0,
 ): string {
-  const oldBefore = countLines(entries, 0, startIndex, "old");
-  const newBefore = countLines(entries, 0, startIndex, "new");
+  const oldBefore = lineOffset + countLines(entries, 0, startIndex, "old");
+  const newBefore = lineOffset + countLines(entries, 0, startIndex, "new");
   const oldLines = hunkEntries.filter((entry) => entry.type !== "added");
   const newLines = hunkEntries.filter((entry) => entry.type !== "removed");
   const oldStart = oldLines.length > 0 ? oldLines[0].oldLine ?? oldBefore : oldBefore;

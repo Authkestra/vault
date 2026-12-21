@@ -12,7 +12,7 @@ export type FindingCategory =
   | "cloud_credential";
 
 export interface Finding {
-  /** SHA-256 hex of `file_path + ":" + line_number + ":" + rule_id`. */
+  /** SHA-256 hex of `file_path + ":" + line_number + ":" + rule_id + ":" + fingerprint + ":" + match_index`. */
   id: string;
   /** SHA-256 hex of the matched secret value. Never the secret itself. */
   fingerprint: string;
@@ -71,6 +71,12 @@ export interface VaultSecretMeta {
   description: string | null;
   source_file: string | null;
   updated_at: string;
+}
+
+/** Result returned by `check_keyring_status`. */
+export interface KeyringStatus {
+  available: boolean;
+  detail?: string;
 }
 
 /** Events streamed through the `start_scan` Tauri channel. */
