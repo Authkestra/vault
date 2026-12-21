@@ -7,7 +7,7 @@ pub mod rules;
 pub mod scanner;
 pub mod store;
 
-pub use fixes::{FixError, apply_fix, preview_fix};
+pub use fixes::{DEFAULT_KEYRING_SERVICE, FixError, apply_fix, preview_fix};
 pub use keyring_store::KeyringError;
 pub use models::{Finding, FindingCategory, FixAction, FixPreview, ScanConfig, Severity};
 pub use scanner::ScanError;

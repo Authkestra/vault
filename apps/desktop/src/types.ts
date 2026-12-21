@@ -25,6 +25,7 @@ export interface Finding {
   severity: Severity;
   category: FindingCategory;
   is_git_ignored: boolean;
+  is_git_tracked: boolean;
   snoozed: boolean;
 }
 

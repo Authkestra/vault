@@ -1,4 +1,4 @@
-//! Authkestra Vault desktop library: Tauri builder and IPC registration.
+//! akv desktop library: Tauri builder and IPC registration.
 
 mod commands;
 
@@ -19,5 +19,5 @@ pub fn run() {
             apply_fix
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Authkestra Vault");
+        .expect("error while running akv");
 }

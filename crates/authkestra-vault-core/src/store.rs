@@ -173,6 +173,7 @@ mod tests {
             severity: Severity::High,
             category: FindingCategory::HardcodedSecret,
             is_git_ignored: false,
+            is_git_tracked: false,
             snoozed: false,
         }
     }
