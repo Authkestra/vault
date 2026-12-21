@@ -58,11 +58,17 @@ export default function VaultManager() {
 
   const [rotatingKey, setRotatingKey] = useState<string | null>(null);
   const [rotateSecret, setRotateSecret] = useState("");
-  const [rotateBusy, setRotateBusy] = useState(false);
+  const [rotateBusyKey, setRotateBusyKey] = useState<string | null>(null);
   const [rotateError, setRotateError] = useState<string | null>(null);
+  const activeRotateKeyRef = useRef<string | null>(null);
+  const rotateRequestIdRef = useRef(0);
 
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deleteBusyKey, setDeleteBusyKey] = useState<string | null>(null);
+
+  const closeAddModal = useCallback(() => {
+    setAddOpen(false);
+  }, []);
 
   const loadSecrets = useCallback(async (isCancelled?: () => boolean) => {
     setIsLoading(true);
@@ -131,10 +137,14 @@ export default function VaultManager() {
     setConfirmDeleteKey(null);
     setRotateError(null);
     setRotateSecret("");
+    activeRotateKeyRef.current = key;
+    rotateRequestIdRef.current += 1;
     setRotatingKey(key);
   }
 
   function cancelRotate() {
+    activeRotateKeyRef.current = null;
+    rotateRequestIdRef.current += 1;
     setRotatingKey(null);
     setRotateSecret("");
     setRotateError(null);
@@ -142,27 +152,45 @@ export default function VaultManager() {
 
   async function submitRotate(event: FormEvent<HTMLFormElement>, entry: VaultSecretMeta) {
     event.preventDefault();
-    if (rotateSecret.trim().length === 0) {
+    const secretPayload = rotateSecret;
+    if (secretPayload.trim().length === 0) {
       setRotateError("Enter a new secret value.");
       return;
     }
 
-    setRotateBusy(true);
+    const targetKey = entryKey(entry.service, entry.account);
+    const requestId = ++rotateRequestIdRef.current;
+    // Clear submitted secret from component state before awaiting IPC.
+    setRotateSecret("");
+    setRotateBusyKey(targetKey);
     setRotateError(null);
     try {
       const saved = await invoke<VaultSecretMeta>("upsert_vault_secret", {
         service: entry.service,
         account: entry.account,
-        secret: rotateSecret,
+        secret: secretPayload,
         description: null,
       });
       upsertInState(saved);
-      setRotateSecret("");
-      setRotatingKey(null);
+      if (
+        rotateRequestIdRef.current === requestId &&
+        activeRotateKeyRef.current === targetKey
+      ) {
+        activeRotateKeyRef.current = null;
+        setRotatingKey((current) => (current === targetKey ? null : current));
+      }
     } catch (cause) {
-      setRotateError(errorMessage(cause));
+      const message = errorMessage(cause);
+      if (
+        rotateRequestIdRef.current === requestId &&
+        activeRotateKeyRef.current === targetKey
+      ) {
+        setRotateError(message);
+      } else {
+        setError(`Could not rotate ${entry.account}: ${message}`);
+      }
     } finally {
-      setRotateBusy(false);
+      setRotateBusyKey((current) => (current === targetKey ? null : current));
     }
   }
 
@@ -178,14 +206,16 @@ export default function VaultManager() {
       setSecrets((current) =>
         current.filter((item) => entryKey(item.service, item.account) !== key),
       );
-      setConfirmDeleteKey(null);
-      if (rotatingKey === key) {
+      setConfirmDeleteKey((current) => (current === key ? null : current));
+      if (activeRotateKeyRef.current === key) {
         cancelRotate();
+      } else {
+        setRotatingKey((current) => (current === key ? null : current));
       }
     } catch (cause) {
       setError(`Could not delete secret: ${errorMessage(cause)}`);
     } finally {
-      setDeleteBusyKey(null);
+      setDeleteBusyKey((current) => (current === key ? null : current));
     }
   }
 
@@ -274,6 +304,7 @@ export default function VaultManager() {
               const uri = keyringUri(entry.service, entry.account);
               const isCopied = copiedKey === key;
               const isRotating = rotatingKey === key;
+              const isRotateBusy = rotateBusyKey === key;
               const isConfirmingDelete = confirmDeleteKey === key;
               const isDeleting = deleteBusyKey === key;
 
@@ -399,15 +430,15 @@ export default function VaultManager() {
                         />
                         <button
                           type="submit"
-                          disabled={rotateBusy || rotateSecret.trim().length === 0}
+                          disabled={isRotateBusy || rotateSecret.trim().length === 0}
                           className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400/60 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {rotateBusy ? "Saving…" : "Save"}
+                          {isRotateBusy ? "Saving…" : "Save"}
                         </button>
                         <button
                           type="button"
                           onClick={cancelRotate}
-                          disabled={rotateBusy}
+                          disabled={isRotateBusy}
                           className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-neutral-300 transition-colors hover:border-neutral-600 hover:text-neutral-100"
                         >
                           Cancel
@@ -436,7 +467,7 @@ export default function VaultManager() {
 
       {addOpen && (
         <AddSecretModal
-          onClose={() => setAddOpen(false)}
+          onClose={closeAddModal}
           onSaved={(saved) => {
             upsertInState(saved);
             setAddOpen(false);
@@ -459,40 +490,85 @@ function AddSecretModal({ onClose, onSaved }: AddSecretModalProps) {
   const [description, setDescription] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
 
   useEffect(() => {
+    const previousFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving) {
+      if (event.key === "Escape" && !savingRef.current) {
         onClose();
+        return;
+      }
+      if (event.key !== "Tab" || !dialogRef.current) {
+        return;
+      }
+      const focusable = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (
+          !(active instanceof Node) ||
+          !dialogRef.current.contains(active) ||
+          active === first
+        ) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (
+        !(active instanceof Node) ||
+        !dialogRef.current.contains(active) ||
+        active === last
+      ) {
+        event.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, saving]);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      previousFocus?.focus();
+    };
+  }, [onClose]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedAccount = account.trim();
     const trimmedService = service.trim();
+    const secretPayload = secret;
     if (trimmedAccount.length === 0 || trimmedService.length === 0) {
       setError("Both service and account are required.");
       return;
     }
-    if (secret.trim().length === 0) {
+    if (secretPayload.trim().length === 0) {
       setError("Secret value cannot be empty.");
       return;
     }
 
+    // Clear submitted secret from component state before awaiting IPC.
+    setSecret("");
     setSaving(true);
     setError(null);
     try {
       const saved = await invoke<VaultSecretMeta>("upsert_vault_secret", {
         service: trimmedService,
         account: trimmedAccount,
-        secret,
+        secret: secretPayload,
         description: description.trim() || null,
       });
-      setSecret("");
       onSaved(saved);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -517,6 +593,7 @@ function AddSecretModal({ onClose, onSaved }: AddSecretModalProps) {
       />
 
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-secret-modal-title"
