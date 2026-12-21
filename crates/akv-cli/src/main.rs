@@ -4,8 +4,9 @@
 mod env;
 mod tty;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, Stdio};
 
 use authkestra_vault_core::{DEFAULT_KEYRING_SERVICE, Finding, ScanConfig, Severity};
 use clap::{Parser, Subcommand};
@@ -51,23 +52,25 @@ enum Commands {
     },
 }
 
-fn main() -> ExitCode {
+fn main() {
     let cli = Cli::parse();
-    match dispatch(cli.command) {
-        Ok(code) => ExitCode::from(code),
+    let code = match dispatch(cli.command) {
+        Ok(code) => code,
         Err(error) => {
             eprintln!("akv: {error}");
-            ExitCode::FAILURE
+            1
         }
+    };
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    if code != 0 {
+        std::process::exit(code);
     }
 }
 
-fn dispatch(command: Commands) -> Result<u8, Box<dyn std::error::Error>> {
+fn dispatch(command: Commands) -> Result<i32, Box<dyn std::error::Error>> {
     match command {
-        Commands::Run { env_file, command } => {
-            let code = run_command(env_file.as_deref(), &command)?;
-            Ok(code)
-        }
+        Commands::Run { env_file, command } => run_command(env_file.as_deref(), &command),
         Commands::Set { account, service } => {
             set_command(&service, &account)?;
             Ok(0)
@@ -86,13 +89,13 @@ fn dispatch(command: Commands) -> Result<u8, Box<dyn std::error::Error>> {
 fn run_command(
     env_file: Option<&Path>,
     command: &[String],
-) -> Result<u8, Box<dyn std::error::Error>> {
+) -> Result<i32, Box<dyn std::error::Error>> {
     let (program, args) = command
         .split_first()
         .ok_or("missing command to execute after '--'")?;
 
     let dotenv_entries = env::load_dotenv_entries(env_file, Path::new(".env"))?;
-    let resolved = env::resolve_env(std::env::vars(), dotenv_entries)?;
+    let resolved = env::resolve_env_os(std::env::vars_os(), dotenv_entries)?;
 
     let status = Command::new(program)
         .args(args)
@@ -106,16 +109,16 @@ fn run_command(
     Ok(exit_code_from_status(status))
 }
 
-fn exit_code_from_status(status: std::process::ExitStatus) -> u8 {
+fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
     if let Some(code) = status.code() {
-        return code.clamp(0, u8::MAX as i32) as u8;
+        return code;
     }
 
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
         if let Some(signal) = status.signal() {
-            return 128u8.saturating_add(signal.clamp(0, 127) as u8);
+            return 128 + signal;
         }
     }
 
@@ -433,5 +436,49 @@ mod tests {
         assert!(line.contains("sk-proj...UvWx"));
         assert!(line.contains("[unignored]"));
         assert!(!line.contains(raw_secret));
+    }
+
+    #[test]
+    fn dotenv_parse_error_redacts_raw_secret_value() {
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let leaked_secret = "super-secret-syntax-leak";
+        fs::write(&env_file, format!("API_KEY={leaked_secret} trailing\n")).unwrap();
+
+        let error = load_dotenv_entries(Some(&env_file), Path::new(".env")).unwrap_err();
+        assert!(matches!(error, EnvError::EnvFileRead { .. }));
+        let message = error.to_string();
+        assert!(message.contains(&env_file.to_string_lossy().into_owned()));
+        assert!(message.contains("offset"));
+        assert!(!message.contains(leaked_secret));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_env_os_preserves_non_utf8_inherited_entries() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        use_mock_keyring();
+        set_secret("akv", "OS_ENV_TEST_KEY", "resolved-os-secret").unwrap();
+
+        let raw_non_utf8 = OsString::from_vec(vec![0xff, 0xfe, b'x']);
+        let base_env = vec![
+            (OsString::from("RAW_BYTES"), raw_non_utf8.clone()),
+            (
+                OsString::from("RESOLVED_KEY"),
+                OsString::from("keyring://akv/OS_ENV_TEST_KEY"),
+            ),
+        ];
+
+        let resolved = env::resolve_env_os(base_env, Vec::new()).unwrap();
+        assert_eq!(
+            resolved.get(&OsString::from("RAW_BYTES")),
+            Some(&raw_non_utf8)
+        );
+        assert_eq!(
+            resolved.get(&OsString::from("RESOLVED_KEY")),
+            Some(&OsString::from("resolved-os-secret"))
+        );
     }
 }

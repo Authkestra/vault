@@ -4,6 +4,7 @@
 //! environment map and are never formatted into errors or logs.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use authkestra_vault_core::KeyringError;
@@ -18,11 +19,8 @@ pub struct SecretRef {
 
 #[derive(Debug, Error)]
 pub enum EnvError {
-    #[error("cannot read env file {path}: {source}")]
-    EnvFileRead {
-        path: PathBuf,
-        source: dotenvy::Error,
-    },
+    #[error("cannot read env file {path}: {reason}")]
+    EnvFileRead { path: PathBuf, reason: String },
     #[error(
         "environment variable '{env_var}' has an invalid keyring reference; expected keyring://<service>/<account> or akv://<service>/<account>"
     )]
@@ -44,6 +42,19 @@ pub enum EnvError {
         account: String,
         source: KeyringError,
     },
+}
+
+/// Convert `dotenvy::Error` into a redacted message that never prints raw env
+/// file lines or secret values.
+fn sanitize_dotenv_error(error: dotenvy::Error) -> String {
+    match error {
+        dotenvy::Error::LineParse(_, index) => {
+            format!("syntax error near character offset {index} (line content redacted)")
+        }
+        dotenvy::Error::Io(io_err) => io_err.to_string(),
+        dotenvy::Error::EnvVar(_) => "environment variable substitution error".to_owned(),
+        _ => "invalid env file syntax (content redacted)".to_owned(),
+    }
 }
 
 /// Parse a `keyring://<service>/<account>` or `akv://<service>/<account>` URI.
@@ -86,14 +97,14 @@ pub fn load_dotenv_entries(
 
     let iter = dotenvy::from_path_iter(path).map_err(|source| EnvError::EnvFileRead {
         path: path.to_path_buf(),
-        source,
+        reason: sanitize_dotenv_error(source),
     })?;
 
     let mut entries = Vec::new();
     for item in iter {
         let pair = item.map_err(|source| EnvError::EnvFileRead {
             path: path.to_path_buf(),
-            source,
+            reason: sanitize_dotenv_error(source),
         })?;
         entries.push(pair);
     }
@@ -101,34 +112,40 @@ pub fn load_dotenv_entries(
 }
 
 /// Merge `base_env` and `dotenv_entries` (with `.env` entries taking
-/// precedence) and resolve every `keyring://` or `akv://` value from the OS
-/// keyring in memory.
-pub fn resolve_env<I>(
+/// precedence) and resolve every UTF-8 `keyring://` or `akv://` value from the
+/// OS keyring in memory. Non-UTF-8 inherited entries are preserved untouched.
+pub fn resolve_env_os<I>(
     base_env: I,
     dotenv_entries: Vec<(String, String)>,
-) -> Result<BTreeMap<String, String>, EnvError>
+) -> Result<BTreeMap<OsString, OsString>, EnvError>
 where
-    I: IntoIterator<Item = (String, String)>,
+    I: IntoIterator<Item = (OsString, OsString)>,
 {
-    let mut merged: BTreeMap<String, String> = base_env.into_iter().collect();
+    let mut merged: BTreeMap<OsString, OsString> = base_env.into_iter().collect();
     for (key, value) in dotenv_entries {
-        merged.insert(key, value);
+        merged.insert(OsString::from(key), OsString::from(value));
     }
 
     let mut resolved = BTreeMap::new();
     for (key, value) in merged {
-        match parse_secret_ref(&value) {
+        let Some(text) = value.to_str() else {
+            resolved.insert(key, value);
+            continue;
+        };
+
+        let env_var = || key.to_string_lossy().into_owned();
+        match parse_secret_ref(text) {
             Ok(None) => {
                 resolved.insert(key, value);
             }
-            Err(()) => return Err(EnvError::InvalidReference { env_var: key }),
+            Err(()) => return Err(EnvError::InvalidReference { env_var: env_var() }),
             Ok(Some(secret_ref)) => {
                 let secret = authkestra_vault_core::keyring_store::get_secret(
                     &secret_ref.service,
                     &secret_ref.account,
                 )
                 .map_err(|source| EnvError::Keyring {
-                    env_var: key.clone(),
+                    env_var: env_var(),
                     service: secret_ref.service.clone(),
                     account: secret_ref.account.clone(),
                     source,
@@ -136,11 +153,11 @@ where
 
                 match secret {
                     Some(secret_value) => {
-                        resolved.insert(key, secret_value);
+                        resolved.insert(key, OsString::from(secret_value));
                     }
                     None => {
                         return Err(EnvError::MissingSecret {
-                            env_var: key,
+                            env_var: env_var(),
                             service: secret_ref.service,
                             account: secret_ref.account,
                         });
@@ -151,4 +168,27 @@ where
     }
 
     Ok(resolved)
+}
+
+#[cfg(test)]
+pub fn resolve_env<I>(
+    base_env: I,
+    dotenv_entries: Vec<(String, String)>,
+) -> Result<BTreeMap<String, String>, EnvError>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let os_base = base_env
+        .into_iter()
+        .map(|(key, value)| (OsString::from(key), OsString::from(value)));
+    resolve_env_os(os_base, dotenv_entries).map(|map| {
+        map.into_iter()
+            .map(|(key, value)| {
+                (
+                    key.into_string().expect("UTF-8 test key"),
+                    value.into_string().expect("UTF-8 test value"),
+                )
+            })
+            .collect()
+    })
 }

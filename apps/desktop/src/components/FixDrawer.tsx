@@ -63,7 +63,9 @@ export default function FixDrawer({
     }
 
     next.push({ finding_id: finding.id, kind: "add_claude_deny_rule" });
-    next.push({ finding_id: finding.id, kind: "move_to_keyring" });
+    if (finding.category !== "private_key_file") {
+      next.push({ finding_id: finding.id, kind: "move_to_keyring" });
+    }
 
     return next;
   }, [finding]);
