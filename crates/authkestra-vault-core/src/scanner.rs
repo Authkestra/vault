@@ -183,6 +183,7 @@ where
 
             let file_path = path.to_string_lossy().into_owned();
             let mut git_ignored = None;
+            let mut git_tracked = None;
             for (index, line) in reader.lines().enumerate() {
                 let Ok(line) = line else {
                     continue;
@@ -196,15 +197,20 @@ where
                     ));
                     let is_git_ignored =
                         *git_ignored.get_or_insert_with(|| crate::git::check_git_ignored(path));
+                    let is_git_tracked =
+                        *git_tracked.get_or_insert_with(|| crate::git::check_git_tracked(path));
 
                     // An unignored `.env` file is materially worse than the
                     // same secret in a scratch file: it is one `git add` away
-                    // from being published.
-                    let severity = if file_kind == FileKind::Env && !is_git_ignored {
-                        Severity::High
-                    } else {
-                        rule_match.severity
-                    };
+                    // from being published. A tracked secret is already in
+                    // Git history even if a later `.gitignore` rule hides it,
+                    // so it always stays High severity.
+                    let severity =
+                        if is_git_tracked || (file_kind == FileKind::Env && !is_git_ignored) {
+                            Severity::High
+                        } else {
+                            rule_match.severity
+                        };
 
                     on_finding(Finding {
                         id,
@@ -217,6 +223,7 @@ where
                         severity,
                         category: rule_match.category,
                         is_git_ignored,
+                        is_git_tracked,
                         snoozed: false,
                     });
                     total += 1;
@@ -407,6 +414,42 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert!(findings[0].is_git_ignored);
         assert_eq!(findings[0].severity, Severity::Medium);
+    }
+
+    #[test]
+    fn elevates_git_tracked_env_files_even_when_ignored() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed: {status}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Authkestra Test"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        fs::write(
+            root.join(".env"),
+            "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n", // gitleaks:allow
+        )
+        .unwrap();
+        git(&["add", ".env"]);
+        git(&["commit", "-q", "-m", "track .env"]);
+        fs::write(root.join(".gitignore"), ".env\n").unwrap();
+
+        let (count, findings) = collect(&scan_config(root, 1_048_576));
+
+        assert_eq!(count, 1);
+        assert_eq!(findings.len(), 1);
+        let finding = &findings[0];
+        assert!(finding.is_git_ignored);
+        assert!(finding.is_git_tracked);
+        assert_eq!(finding.severity, Severity::High);
     }
 
     #[test]

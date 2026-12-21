@@ -47,6 +47,8 @@ pub struct Finding {
     pub severity: Severity,
     pub category: FindingCategory,
     pub is_git_ignored: bool,
+    #[serde(default)]
+    pub is_git_tracked: bool,
     pub snoozed: bool,
 }
 
@@ -81,6 +83,10 @@ pub enum FixAction {
     },
     MoveToKeyring {
         finding_id: String,
+        file_path: String,
+        line_number: Option<usize>,
+        fingerprint: String,
+        #[serde(default = "default_keyring_service")]
         service: String,
         account: String,
     },
@@ -96,6 +102,10 @@ pub struct FixPreview {
 
 fn default_max_file_size_bytes() -> u64 {
     DEFAULT_MAX_FILE_SIZE_BYTES
+}
+
+fn default_keyring_service() -> String {
+    crate::fixes::DEFAULT_KEYRING_SERVICE.to_owned()
 }
 
 #[cfg(test)]

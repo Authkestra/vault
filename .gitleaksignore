@@ -19,3 +19,4 @@ bc6e7c67ed6db9dda02a0e9d60a507b3bbeebdc6:crates/authkestra-vault-core/src/detect
 286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:generic-api-key:503
 286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:generic-api-key:511
 286688951db3f2ebd58145eb95297a882ba71c7a:crates/authkestra-vault-core/src/rules.rs:aws-access-token:381
+0aad9cbb576c664a75789d19834189b7956384c1:crates/authkestra-vault-core/src/fixes.rs:generic-api-key:627

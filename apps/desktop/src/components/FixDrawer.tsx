@@ -29,8 +29,7 @@ type PreviewMode = "diff" | "full";
  * Slide-over that previews and applies a reversible fix for one finding.
  *
  * `preview_fix` is called automatically for the selected action; `apply_fix`
- * only runs when the user confirms. Preview-only actions (V1
- * `move_to_keyring`) keep Apply disabled, and backend failures are shown inline.
+ * only runs when the user confirms, and backend failures are shown inline.
  */
 export default function FixDrawer({
   finding,
@@ -64,7 +63,9 @@ export default function FixDrawer({
     }
 
     next.push({ finding_id: finding.id, kind: "add_claude_deny_rule" });
-    next.push({ finding_id: finding.id, kind: "move_to_keyring" });
+    if (finding.category !== "private_key_file") {
+      next.push({ finding_id: finding.id, kind: "move_to_keyring" });
+    }
 
     return next;
   }, [finding]);
@@ -74,7 +75,6 @@ export default function FixDrawer({
     () => actions.find((action) => action.kind === "add_claude_deny_rule") ?? null,
     [actions],
   );
-  const isPreviewOnly = selectedAction?.kind === "move_to_keyring";
   const previewUnchanged =
     preview !== null && preview.before_snippet === preview.after_snippet;
   const unifiedDiff = useMemo(
@@ -200,12 +200,7 @@ export default function FixDrawer({
 
   async function handleApply() {
     const findingId = finding?.id;
-    if (
-      !selectedAction ||
-      !findingId ||
-      selectedAction.kind === "move_to_keyring" ||
-      previewUnchanged
-    ) {
+    if (!selectedAction || !findingId || previewUnchanged) {
       return;
     }
 
@@ -357,11 +352,6 @@ export default function FixDrawer({
                             Applied
                           </span>
                         )}
-                      {action.kind === "move_to_keyring" && (
-                        <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                          Preview only
-                        </span>
-                      )}
                     </div>
                     <p className="mt-1 pl-5 text-xs text-neutral-400">
                       {describeAction(action)}
@@ -475,15 +465,12 @@ export default function FixDrawer({
                 previewLoading ||
                 applying ||
                 applied ||
-                isPreviewOnly ||
                 previewUnchanged
               }
               title={
-                isPreviewOnly
-                  ? "OS keyring support is coming in V1.1"
-                  : previewUnchanged
-                    ? "No changes needed — this fix is already applied"
-                    : undefined
+                previewUnchanged
+                  ? "No changes needed — this fix is already applied"
+                  : undefined
               }
               className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-neutral-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400"
             >
@@ -491,11 +478,9 @@ export default function FixDrawer({
                 ? "Applied"
                 : applying
                   ? "Applying…"
-                  : isPreviewOnly
-                    ? "Coming in V1.1"
-                    : previewUnchanged
-                      ? "Already Applied"
-                      : "Apply Fix"}
+                  : previewUnchanged
+                    ? "Already Applied"
+                    : "Apply Fix"}
             </button>
           </div>
         </footer>
@@ -511,7 +496,7 @@ function describeAction(action: FixRequest): string {
     case "add_claude_deny_rule":
       return "Add a matching deny rule to ~/.claude/settings.json so Claude Code cannot read this file.";
     case "move_to_keyring":
-      return "V1 never retains the raw secret, so this action can be previewed but not applied.";
+      return "Store this secret in the OS keyring under akv and replace it with a keyring://akv/ reference for akv run.";
   }
 }
 
@@ -533,7 +518,7 @@ function changeSummary(action: FixRequest, unchanged: boolean): string {
     case "add_claude_deny_rule":
       return "Adds a deny rule to permissions.deny";
     case "move_to_keyring":
-      return "Moves this secret to the OS keyring (preview only)";
+      return "Moves this secret to the OS keyring and replaces it with a keyring://akv/ reference";
   }
 }
 
