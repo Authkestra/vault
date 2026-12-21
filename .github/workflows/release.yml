@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p authkestra-vault-core --locked
+      - run: cargo test -p authkestra-vault-core -p akv-cli --locked
 
   release:
     name: Release (${{ matrix.label }})
@@ -50,10 +50,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { label: linux,        platform: ubuntu-22.04,  args: '' }
-          - { label: macos-arm64,  platform: macos-latest,  args: '--target aarch64-apple-darwin' }
-          - { label: macos-x64,    platform: macos-latest,  args: '--target x86_64-apple-darwin' }
-          - { label: windows,      platform: windows-latest, args: '' }
+          - { label: linux,        platform: ubuntu-22.04,   target: x86_64-unknown-linux-gnu, cli_args: '',                              cli_bin: target/release/akv,                      args: '--config src-tauri/tauri.release-linux.conf.json' }
+          - { label: macos-arm64,  platform: macos-latest,   target: aarch64-apple-darwin,     cli_args: '--target aarch64-apple-darwin', cli_bin: target/aarch64-apple-darwin/release/akv, args: '--target aarch64-apple-darwin' }
+          - { label: macos-x64,    platform: macos-latest,   target: x86_64-apple-darwin,      cli_args: '--target x86_64-apple-darwin',  cli_bin: target/x86_64-apple-darwin/release/akv,  args: '--target x86_64-apple-darwin' }
+          - { label: windows,      platform: windows-latest, target: x86_64-pc-windows-msvc,   cli_args: '',                              cli_bin: target/release/akv.exe,                  args: '' }
     steps:
       - uses: actions/checkout@v4
 
@@ -77,6 +77,30 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
+      - name: Build akv CLI
+        shell: bash
+        run: cargo build --release --locked -p akv-cli ${{ matrix.cli_args }}
+
+      - name: Package akv CLI (Unix)
+        id: package_cli_unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist-cli
+          archive="dist-cli/akv-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz"
+          tar -czf "$archive" -C "$(dirname "${{ matrix.cli_bin }}")" "$(basename "${{ matrix.cli_bin }}")"
+          echo "archive_path=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Package akv CLI (Windows)
+        id: package_cli_windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
+          $archive = "dist-cli/akv-$env:GITHUB_REF_NAME-${{ matrix.target }}.zip"
+          Compress-Archive -Path "${{ matrix.cli_bin }}" -DestinationPath $archive -Force
+          "archive_path=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Build and create draft release
         id: tauri
         uses: tauri-apps/tauri-action@v0
@@ -97,7 +121,16 @@ jobs:
           releaseDraft: true
           args: ${{ matrix.args }}
 
+      - name: Upload akv CLI archive to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCHIVE_PATH: ${{ steps.package_cli_unix.outputs.archive_path || steps.package_cli_windows.outputs.archive_path }}
+        run: gh release upload "${{ github.ref_name }}" "$ARCHIVE_PATH" --clobber
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: ${{ join(fromJSON(steps.tauri.outputs.artifactPaths), fromJSON('"\n"')) }}
+          subject-path: |
+            ${{ join(fromJSON(steps.tauri.outputs.artifactPaths), fromJSON('"\n"')) }}
+            ${{ steps.package_cli_unix.outputs.archive_path || steps.package_cli_windows.outputs.archive_path }}

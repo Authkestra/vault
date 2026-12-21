@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Finding, FixKind, FixPreview, FixRequest } from "../types";
+import type {
+  ApplyFixResult,
+  Finding,
+  FixKind,
+  FixPreview,
+  FixRequest,
+  PendingVaultMeta,
+} from "../types";
+import { pendingMetaKey, type PendingMetadataRecovery } from "../App";
 import { buildUnifiedDiff, type UnifiedDiff } from "../lib/diff";
 import {
   CATEGORY_LABELS,
@@ -15,6 +23,10 @@ interface FixDrawerProps {
   onClose: () => void;
   /** Called after `apply_fix` succeeds so the parent can drop the finding. */
   onResolved: (id: string) => void;
+  onPendingVaultMeta: (meta: PendingVaultMeta, warning: string) => void;
+  pendingMetadata: PendingMetadataRecovery[];
+  retryingMetaKeys: Set<string>;
+  onRetryVaultMeta: (meta: PendingVaultMeta) => Promise<void>;
 }
 
 const ACTION_TITLES: Record<FixKind, string> = {
@@ -35,6 +47,10 @@ export default function FixDrawer({
   finding,
   onClose,
   onResolved,
+  onPendingVaultMeta,
+  pendingMetadata,
+  retryingMetaKeys,
+  onRetryVaultMeta,
 }: FixDrawerProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [preview, setPreview] = useState<FixPreview | null>(null);
@@ -44,6 +60,9 @@ export default function FixDrawer({
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applied, setApplied] = useState(false);
+  const [appliedPendingKey, setAppliedPendingKey] = useState<string | null>(
+    null,
+  );
   const [denyRuleApplied, setDenyRuleApplied] = useState(false);
   const userSelectedAction = useRef(false);
   const selectedIndexRef = useRef(selectedIndex);
@@ -206,10 +225,20 @@ export default function FixDrawer({
 
     setApplying(true);
     setApplyError(null);
+    setAppliedPendingKey(null);
 
     try {
-      await invoke("apply_fix", { request: selectedAction });
+      const result = await invoke<ApplyFixResult>("apply_fix", {
+        request: selectedAction,
+      });
       setApplied(true);
+      if (result?.pending_vault_meta) {
+        const warning =
+          result.warning ??
+          `Secret moved to keyring://${result.pending_vault_meta.service}/${result.pending_vault_meta.account}, but Vault metadata could not be saved.`;
+        setAppliedPendingKey(pendingMetaKey(result.pending_vault_meta));
+        onPendingVaultMeta(result.pending_vault_meta, warning);
+      }
       onResolved(findingId);
     } catch (cause) {
       setApplyError(errorMessage(cause));
@@ -217,6 +246,15 @@ export default function FixDrawer({
       setApplying(false);
     }
   }
+
+  const activePending = appliedPendingKey
+    ? (pendingMetadata.find(
+        (item) => pendingMetaKey(item.meta) === appliedPendingKey,
+      ) ?? null)
+    : null;
+  const retryingActivePending = activePending
+    ? retryingMetaKeys.has(pendingMetaKey(activePending.meta))
+    : false;
 
   const lineSuffix =
     finding.line_number !== null ? `:${finding.line_number}` : "";
@@ -429,6 +467,26 @@ export default function FixDrawer({
                 A <code className="font-mono">.bak</code> backup was created next
                 to the modified file. This finding has been marked resolved.
               </p>
+            </div>
+          )}
+
+          {activePending && (
+            <div
+              role="alert"
+              className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+            >
+              <p className="font-semibold">Vault metadata needs retry</p>
+              <p className="break-words text-amber-200/90">
+                {activePending.warning}
+              </p>
+              <button
+                type="button"
+                onClick={() => void onRetryVaultMeta(activePending.meta)}
+                disabled={retryingActivePending}
+                className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {retryingActivePending ? "Retrying…" : "Retry saving metadata"}
+              </button>
             </div>
           )}
 

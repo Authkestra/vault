@@ -51,6 +51,28 @@ export interface FixPreview {
   after_snippet: string;
 }
 
+/** Metadata for a migrated keyring entry whose SQLite record needs retry. */
+export interface PendingVaultMeta {
+  service: string;
+  account: string;
+  source_file: string;
+}
+
+/** Result returned by `apply_fix`. */
+export interface ApplyFixResult {
+  warning?: string;
+  pending_vault_meta?: PendingVaultMeta;
+}
+
+/** Non-sensitive metadata for an OS keyring secret shown in the Vault tab. */
+export interface VaultSecretMeta {
+  service: string;
+  account: string;
+  description: string | null;
+  source_file: string | null;
+  updated_at: string;
+}
+
 /** Events streamed through the `start_scan` Tauri channel. */
 export type ScanEvent =
   | { event: "finding"; data: Finding }
