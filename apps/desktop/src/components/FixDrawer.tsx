@@ -28,7 +28,9 @@ interface FixDrawerProps {
   onClose: () => void;
   /** Called after `apply_fix` succeeds so the parent can drop the finding. */
   onResolved: (id: string) => void;
-  onSnoozed: (id: string, snoozed: boolean) => void;
+  isSnoozing: boolean;
+  snoozeError: string | null;
+  onToggleSnooze: (finding: Finding) => Promise<void>;
   onPendingVaultMeta: (meta: PendingVaultMeta, warning: string) => void;
   pendingMetadata: PendingMetadataRecovery[];
   retryingMetaKeys: Set<string>;
@@ -54,7 +56,9 @@ export default function FixDrawer({
   finding,
   onClose,
   onResolved,
-  onSnoozed,
+  isSnoozing,
+  snoozeError,
+  onToggleSnooze,
   onPendingVaultMeta,
   pendingMetadata,
   retryingMetaKeys,
@@ -76,8 +80,6 @@ export default function FixDrawer({
   );
   const [copiedFp, setCopiedFp] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
-  const [snoozing, setSnoozing] = useState(false);
-  const [snoozeError, setSnoozeError] = useState<string | null>(null);
 
   const userSelectedAction = useRef(false);
   const selectedIndexRef = useRef(selectedIndex);
@@ -320,29 +322,6 @@ export default function FixDrawer({
       setApplyError(errorMessage(cause));
     } finally {
       setApplying(false);
-    }
-  }
-
-  async function handleToggleSnooze() {
-    if (!finding || snoozing) {
-      return;
-    }
-    const nextSnoozed = !finding.snoozed;
-    setSnoozing(true);
-    setSnoozeError(null);
-    try {
-      await invoke("snooze_finding", {
-        id: finding.id,
-        fingerprint: finding.fingerprint,
-        snoozed: nextSnoozed,
-      });
-      onSnoozed(finding.id, nextSnoozed);
-    } catch (cause) {
-      setSnoozeError(
-        `Could not ${nextSnoozed ? "snooze" : "unsnooze"} this finding: ${errorMessage(cause)}`,
-      );
-    } finally {
-      setSnoozing(false);
     }
   }
 
@@ -632,11 +611,11 @@ export default function FixDrawer({
 
           <button
             type="button"
-            onClick={() => void handleToggleSnooze()}
-            disabled={snoozing}
+            onClick={() => void onToggleSnooze(finding)}
+            disabled={isSnoozing}
             className="ml-auto h-8 rounded-md border border-[#242833] bg-transparent px-2.5 text-[12px] font-medium text-[#8b92a1] transition-colors hover:border-[#323846] hover:text-[#eceef2] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {snoozing ? "Saving…" : finding.snoozed ? "Unsnooze" : "Snooze"}
+            {isSnoozing ? "Saving…" : finding.snoozed ? "Unsnooze" : "Snooze"}
           </button>
         </div>
 

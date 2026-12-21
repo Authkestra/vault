@@ -73,6 +73,12 @@ export interface VaultSecretMeta {
   updated_at: string;
 }
 
+/** Result returned by `check_keyring_status`. */
+export interface KeyringStatus {
+  available: boolean;
+  detail?: string;
+}
+
 /** Events streamed through the `start_scan` Tauri channel. */
 export type ScanEvent =
   | { event: "finding"; data: Finding }
