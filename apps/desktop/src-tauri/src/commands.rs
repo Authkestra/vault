@@ -208,7 +208,7 @@ fn build_fix_action(finding: &Finding, kind: FixKind) -> Result<FixAction, Strin
                 file_path: finding.file_path.clone(),
                 line_number: finding.line_number,
                 fingerprint: finding.fingerprint.clone(),
-                service: "authkestra-vault".to_owned(),
+                service: authkestra_vault_core::DEFAULT_KEYRING_SERVICE.to_owned(),
                 account,
             })
         }
@@ -356,6 +356,20 @@ mod tests {
                 assert_eq!(rule, "Read(secrets.json)");
             }
             _ => panic!("expected a Claude deny action"),
+        }
+    }
+
+    #[test]
+    fn resolves_move_to_keyring_with_akv_default_service() {
+        let action = build_fix_action(&finding("/repo/.env"), FixKind::MoveToKeyring).unwrap();
+        match action {
+            FixAction::MoveToKeyring {
+                service, account, ..
+            } => {
+                assert_eq!(service, "akv");
+                assert_eq!(account, "API_KEY");
+            }
+            _ => panic!("expected a move_to_keyring action"),
         }
     }
 }

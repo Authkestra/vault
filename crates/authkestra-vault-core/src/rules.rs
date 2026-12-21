@@ -325,6 +325,9 @@ pub fn shannon_entropy(s: &str) -> f64 {
 /// Case-insensitive placeholder/false-positive filter.
 pub fn is_placeholder(val: &str) -> bool {
     let lower = val.to_lowercase();
+    if lower.starts_with("keyring://") || lower.starts_with("akv://") {
+        return true;
+    }
     [
         "example",
         "placeholder",
@@ -468,6 +471,10 @@ mod tests {
             )
             .is_empty()
         );
+        assert!(
+            detect_line("OPENAI_API_KEY=keyring://akv/OPENAI_API_KEY", FileKind::Env).is_empty()
+        );
+        assert!(detect_line("OPENAI_API_KEY=akv://akv/OPENAI_API_KEY", FileKind::Env).is_empty());
     }
 
     #[test]

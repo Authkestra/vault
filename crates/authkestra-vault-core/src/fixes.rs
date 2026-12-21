@@ -9,6 +9,18 @@ use crate::rules::{extract_secret_candidates, fingerprint_secret};
 
 pub use crate::models::{FixAction, FixPreview};
 
+/// Default OS keyring service name used when migrating secrets with `akv`.
+pub const DEFAULT_KEYRING_SERVICE: &str = "akv";
+
+fn resolve_keyring_service(service: &str) -> &str {
+    let trimmed = service.trim();
+    if trimmed.is_empty() {
+        DEFAULT_KEYRING_SERVICE
+    } else {
+        trimmed
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum FixError {
     #[error("cannot read {path}: {source}")]
@@ -82,15 +94,18 @@ pub fn preview_fix(action: &FixAction) -> Result<FixPreview, FixError> {
             service,
             account,
             ..
-        } => Ok(FixPreview {
-            target_file: format!("keyring://{service}/{account}"),
-            before_snippet: format!(
-                "Secret for finding {finding_id} is not stored in the OS keyring"
-            ),
-            after_snippet: format!(
-                "Store secret for service '{service}' account '{account}' in the OS keyring (finding {finding_id})"
-            ),
-        }),
+        } => {
+            let service = resolve_keyring_service(service);
+            Ok(FixPreview {
+                target_file: format!("keyring://{service}/{account}"),
+                before_snippet: format!(
+                    "Secret for finding {finding_id} is not stored in the OS keyring"
+                ),
+                after_snippet: format!(
+                    "Store secret for service '{service}' account '{account}' in the OS keyring (finding {finding_id})"
+                ),
+            })
+        }
     }
 }
 
@@ -187,6 +202,7 @@ fn apply_move_to_keyring(
         });
     }
 
+    let service = resolve_keyring_service(service);
     crate::keyring_store::set_secret(service, account, &raw)?;
 
     let placeholder = format!("keyring://{service}/{account}");
@@ -601,5 +617,40 @@ mod tests {
             crate::keyring_store::get_secret(service, account).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn move_to_keyring_defaults_empty_service_to_akv() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let secret = "sk-proj-AkvDefaultTestSecret12345";
+        let original = format!("OPENAI_API_KEY={secret}\n");
+        fs::write(&env_file, &original).unwrap();
+
+        let account = "openai-akv-default";
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-akv".to_owned(),
+            file_path: env_file.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(secret),
+            service: String::new(),
+            account: account.to_owned(),
+        };
+
+        let preview = preview_fix(&action).unwrap();
+        assert_eq!(preview.target_file, format!("keyring://akv/{account}"));
+        assert!(preview.after_snippet.contains("service 'akv'"));
+
+        apply_fix(&action).unwrap();
+
+        assert_eq!(
+            crate::keyring_store::get_secret(DEFAULT_KEYRING_SERVICE, account)
+                .unwrap()
+                .as_deref(),
+            Some(secret)
+        );
+        let updated = fs::read_to_string(&env_file).unwrap();
+        assert_eq!(updated, format!("OPENAI_API_KEY=keyring://akv/{account}\n"));
     }
 }

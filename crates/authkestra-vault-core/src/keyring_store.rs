@@ -36,8 +36,8 @@ pub fn delete_secret(service: &str, account: &str) -> Result<(), KeyringError> {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod test_support {
+#[cfg(any(test, feature = "mock-keyring"))]
+pub mod test_support {
     //! Persistent in-memory keyring builder for unit tests.
     //!
     //! `keyring::mock` stores secrets inside each entry, so a second
@@ -135,7 +135,7 @@ pub(crate) mod test_support {
         }
     }
 
-    pub(crate) fn use_mock_keyring() {
+    pub fn use_mock_keyring() {
         static INIT: OnceLock<()> = OnceLock::new();
         INIT.get_or_init(|| {
             keyring::set_default_credential_builder(Box::new(MockBuilder));
