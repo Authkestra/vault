@@ -747,7 +747,7 @@ mod tests {
         use_mock_keyring();
         let directory = tempfile::tempdir().unwrap();
         let env_file = directory.path().join(".env");
-        let secret = "sk-proj-AkvDefaultTestSecret12345";
+        let secret = "sk-proj-AkvDefaultTestSecret12345"; // gitleaks:allow
         let original = format!("OPENAI_API_KEY={secret}\n");
         fs::write(&env_file, &original).unwrap();
 
