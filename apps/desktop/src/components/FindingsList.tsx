@@ -22,8 +22,10 @@ interface FindingsListProps {
   showSnoozed: boolean;
   onToggleShowSnoozed: () => void;
   selectedFindingId: string | null;
+  keyboardFocusSeq: number;
   onSelectFinding: (finding: Finding) => void;
   isScanning: boolean;
+  hasCompletedScan: boolean;
   canScan: boolean;
   onScan: () => void;
   roots: string[];
@@ -55,8 +57,10 @@ export default function FindingsList({
   showSnoozed,
   onToggleShowSnoozed,
   selectedFindingId,
+  keyboardFocusSeq,
   onSelectFinding,
   isScanning,
+  hasCompletedScan,
   canScan,
   onScan,
   roots,
@@ -73,6 +77,14 @@ export default function FindingsList({
     node?.scrollIntoView({ block: "nearest" });
   }, [selectedFindingId]);
 
+  useEffect(() => {
+    if (keyboardFocusSeq === 0 || !selectedFindingId) {
+      return;
+    }
+    const node = rowRefs.current.get(selectedFindingId);
+    node?.focus({ preventScroll: true });
+  }, [keyboardFocusSeq, selectedFindingId]);
+
   const hasActiveFilter =
     severityFilter !== "all" || searchQuery.trim().length > 0;
 
@@ -82,7 +94,7 @@ export default function FindingsList({
         <div
           role="group"
           aria-label="Filter findings by severity"
-          className="inline-flex h-7 shrink-0 items-center rounded-md border border-[#242833] bg-[#14161a] p-0.5"
+          className="flex min-h-7 flex-wrap items-center rounded-md border border-[#242833] bg-[#14161a] p-0.5"
         >
           {FILTER_OPTIONS.map((option) => {
             const active = severityFilter === option.value;
@@ -123,8 +135,8 @@ export default function FindingsList({
           </button>
         )}
 
-        <div className="flex min-w-[190px] flex-1 items-center justify-end gap-1.5">
-          <div className="relative min-w-[120px] flex-1 sm:max-w-[260px]">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5">
+          <div className="relative min-w-[130px] flex-1 sm:max-w-[260px]">
             <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[#5c6373]">
               <SearchIcon />
             </span>
@@ -178,6 +190,7 @@ export default function FindingsList({
         {filteredFindings.length === 0 ? (
           <EmptyState
             isScanning={isScanning}
+            hasCompletedScan={hasCompletedScan}
             hasAnyFindings={findings.length > 0}
             hasActiveFilter={hasActiveFilter}
             hiddenSnoozed={!showSnoozed && snoozedCount > 0}
@@ -287,6 +300,7 @@ export default function FindingsList({
 
 interface EmptyStateProps {
   isScanning: boolean;
+  hasCompletedScan: boolean;
   hasAnyFindings: boolean;
   hasActiveFilter: boolean;
   hiddenSnoozed: boolean;
@@ -299,6 +313,7 @@ interface EmptyStateProps {
 
 function EmptyState({
   isScanning,
+  hasCompletedScan,
   hasAnyFindings,
   hasActiveFilter,
   hiddenSnoozed,
@@ -339,6 +354,22 @@ function EmptyState({
         Show snoozed
       </button>
     );
+  } else if (hasCompletedScan && !hasAnyFindings) {
+    title = "No secrets found";
+    description =
+      "Scan complete — no exposed secrets were detected in the selected scopes.";
+    if (canScan) {
+      action = (
+        <button
+          type="button"
+          onClick={onScan}
+          className="mt-3 inline-flex h-7 items-center gap-1.5 rounded-md border border-[#2a2f3d] bg-[#14161a] px-3 text-[12px] font-medium text-[#d1d5db] transition-colors hover:border-emerald-500/50 hover:text-[#f3f4f6]"
+        >
+          <PlayIcon />
+          <span>Scan again</span>
+        </button>
+      );
+    }
   } else if (canScan) {
     action = (
       <button

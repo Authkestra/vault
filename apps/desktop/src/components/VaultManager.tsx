@@ -73,6 +73,8 @@ export default function VaultManager({ refreshToken = 0 }: VaultManagerProps) {
 
   const [rotatingKey, setRotatingKey] = useState<string | null>(null);
   const [rotateSecret, setRotateSecret] = useState("");
+  const rotateInputRef = useRef<HTMLInputElement | null>(null);
+  const shouldFocusRotateRef = useRef(false);
   const [pendingRotateKeys, setPendingRotateKeys] = useState<Set<string>>(
     () => new Set(),
   );
@@ -193,16 +195,25 @@ export default function VaultManager({ refreshToken = 0 }: VaultManagerProps) {
     }
   }
 
+  useEffect(() => {
+    if (rotatingKey !== null && shouldFocusRotateRef.current) {
+      shouldFocusRotateRef.current = false;
+      rotateInputRef.current?.focus();
+    }
+  }, [rotatingKey]);
+
   function startRotate(key: string) {
     setConfirmDeleteKey(null);
     setRotateError(null);
     setRotateSecret("");
     activeRotateKeyRef.current = key;
     rotateRequestIdRef.current += 1;
+    shouldFocusRotateRef.current = true;
     setRotatingKey(key);
   }
 
   function cancelRotate() {
+    shouldFocusRotateRef.current = false;
     activeRotateKeyRef.current = null;
     rotateRequestIdRef.current += 1;
     setRotatingKey(null);
@@ -460,7 +471,10 @@ export default function VaultManager({ refreshToken = 0 }: VaultManagerProps) {
                           </span>
                         </div>
                         {entry.description && (
-                          <p className="mt-0.5 truncate text-[11px] text-[#8b92a1]">
+                          <p
+                            className="mt-0.5 truncate text-[11px] text-[#8b92a1]"
+                            title={entry.description}
+                          >
                             {entry.description}
                           </p>
                         )}
@@ -564,10 +578,10 @@ export default function VaultManager({ refreshToken = 0 }: VaultManagerProps) {
                         </label>
                         <div className="flex flex-wrap items-center gap-2">
                           <input
+                            ref={rotateInputRef}
                             type="password"
                             autoComplete="new-password"
                             spellCheck={false}
-                            autoFocus
                             value={rotateSecret}
                             onChange={(event) =>
                               setRotateSecret(event.target.value)

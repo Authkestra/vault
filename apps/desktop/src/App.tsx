@@ -7,7 +7,12 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { Finding, PendingVaultMeta, ScanEvent } from "./types";
+import type {
+  Finding,
+  KeyringStatus,
+  PendingVaultMeta,
+  ScanEvent,
+} from "./types";
 import ScopeSelector from "./components/ScopeSelector";
 import FindingsList, { type SeverityFilter } from "./components/FindingsList";
 import FixDrawer from "./components/FixDrawer";
@@ -43,8 +48,18 @@ export default function App() {
   const [activeView, setActiveView] = useState<AppView>("scanner");
   const [findings, setFindings] = useState<Finding[]>([]);
   const [isScanning, setIsScanning] = useState(false);
+  const [hasCompletedScan, setHasCompletedScan] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
+  const [keyboardFocusSeq, setKeyboardFocusSeq] = useState(0);
+  const [snoozingIds, setSnoozingIds] = useState<Set<string>>(() => new Set());
+  const snoozingIdsRef = useRef<Set<string>>(new Set());
+  const [snoozeErrors, setSnoozeErrors] = useState<Record<string, string>>({});
+  const [keyringState, setKeyringState] = useState<{
+    status: "checking" | "connected" | "unavailable";
+    detail?: string;
+  }>({ status: "checking" });
+  const [homeDir, setHomeDir] = useState<string | null>(null);
   const [pendingMetadata, setPendingMetadata] = useState<
     PendingMetadataRecovery[]
   >([]);
@@ -70,6 +85,36 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    invoke<string | null>("get_home_dir")
+      .then((resolved) => {
+        if (!cancelled && resolved) {
+          setHomeDir(resolved);
+        }
+      })
+      .catch(() => {
+        // Fallback uses the initial default scan roots response below.
+      });
+
+    invoke<KeyringStatus>("check_keyring_status")
+      .then((result) => {
+        if (cancelled) {
+          return;
+        }
+        if (result.available) {
+          setKeyringState({ status: "connected" });
+        } else {
+          setKeyringState({ status: "unavailable", detail: result.detail });
+        }
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setKeyringState({
+            status: "unavailable",
+            detail: errorMessage(cause),
+          });
+        }
+      });
+
     invoke<string[]>("get_default_scan_roots")
       .then((defaults) => {
         if (cancelled) {
@@ -77,6 +122,7 @@ export default function App() {
         }
         setRoots(defaults);
         setSelectedRoots(new Set(defaults));
+        setHomeDir((current) => current ?? inferHomeDir(defaults));
       })
       .catch((cause) => {
         if (cancelled) {
@@ -95,7 +141,6 @@ export default function App() {
     };
   }, []);
 
-  const homeDir = useMemo(() => inferHomeDir(roots), [roots]);
   const activeRoots = useMemo(
     () => roots.filter((root) => selectedRoots.has(root)),
     [roots, selectedRoots],
@@ -178,6 +223,8 @@ export default function App() {
 
   const handleScan = useCallback(async (scanRoots: string[]) => {
     setFindings([]);
+    setHasCompletedScan(false);
+    setSnoozeErrors({});
     setError(null);
     setSelectedFinding(null);
     setIsScanning(true);
@@ -188,6 +235,7 @@ export default function App() {
         setFindings((current) => [...current, message.data]);
       } else if (message.event === "finished") {
         setIsScanning(false);
+        setHasCompletedScan(true);
       }
     };
 
@@ -198,6 +246,7 @@ export default function App() {
       setIsScanning(false);
     } catch (cause) {
       setError(errorMessage(cause));
+      setHasCompletedScan(false);
       setIsScanning(false);
     }
   }, []);
@@ -213,8 +262,54 @@ export default function App() {
     );
   }, []);
 
+  const handleToggleSnooze = useCallback(
+    async (finding: Finding) => {
+      if (snoozingIdsRef.current.has(finding.id)) {
+        return;
+      }
+      const nextSnoozed = !finding.snoozed;
+      snoozingIdsRef.current.add(finding.id);
+      setSnoozingIds((current) => new Set(current).add(finding.id));
+      setSnoozeErrors((current) => {
+        if (!(finding.id in current)) {
+          return current;
+        }
+        const next = { ...current };
+        delete next[finding.id];
+        return next;
+      });
+      try {
+        await invoke("snooze_finding", {
+          id: finding.id,
+          fingerprint: finding.fingerprint,
+          snoozed: nextSnoozed,
+        });
+        handleSnoozed(finding.id, nextSnoozed);
+      } catch (cause) {
+        const message = `Could not ${nextSnoozed ? "snooze" : "unsnooze"} this finding: ${errorMessage(cause)}`;
+        setSnoozeErrors((current) => ({ ...current, [finding.id]: message }));
+      } finally {
+        snoozingIdsRef.current.delete(finding.id);
+        setSnoozingIds((current) => {
+          const next = new Set(current);
+          next.delete(finding.id);
+          return next;
+        });
+      }
+    },
+    [handleSnoozed],
+  );
+
   const handleResolved = useCallback((id: string) => {
     setFindings((current) => current.filter((finding) => finding.id !== id));
+    setSnoozeErrors((current) => {
+      if (!(id in current)) {
+        return current;
+      }
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
   }, []);
 
   const handleSelectFinding = useCallback((finding: Finding) => {
@@ -316,6 +411,7 @@ export default function App() {
             ? 0
             : Math.min(filteredFindings.length - 1, currentIndex + 1);
         setSelectedFinding(filteredFindings[nextIndex]);
+        setKeyboardFocusSeq((seq) => seq + 1);
       } else if (event.key === "ArrowUp") {
         if (filteredFindings.length === 0) {
           return;
@@ -329,6 +425,7 @@ export default function App() {
             ? filteredFindings.length - 1
             : Math.max(0, currentIndex - 1);
         setSelectedFinding(filteredFindings[nextIndex]);
+        setKeyboardFocusSeq((seq) => seq + 1);
       } else if (event.key === "Escape") {
         if (selectedFinding !== null) {
           event.preventDefault();
@@ -524,8 +621,10 @@ export default function App() {
               showSnoozed={showSnoozed}
               onToggleShowSnoozed={() => setShowSnoozed((current) => !current)}
               selectedFindingId={selectedFinding?.id ?? null}
+              keyboardFocusSeq={keyboardFocusSeq}
               onSelectFinding={handleSelectFinding}
               isScanning={isScanning}
+              hasCompletedScan={hasCompletedScan}
               canScan={canScan}
               onScan={() => void handleScan(activeRoots)}
               roots={roots}
@@ -555,7 +654,9 @@ export default function App() {
             finding={selectedFinding}
             onClose={handleCloseDrawer}
             onResolved={handleResolved}
-            onSnoozed={handleSnoozed}
+            isSnoozing={snoozingIds.has(selectedFinding.id)}
+            snoozeError={snoozeErrors[selectedFinding.id] ?? null}
+            onToggleSnooze={handleToggleSnooze}
             onPendingVaultMeta={handlePendingVaultMeta}
             pendingMetadata={pendingMetadata}
             retryingMetaKeys={retryingMetaKeys}
@@ -574,11 +675,24 @@ export default function App() {
                 Scanning… ({findings.length} found)
               </span>
             </>
-          ) : (
+          ) : keyringState.status === "connected" ? (
             <>
               <span className="h-1.5 w-1.5 rounded-full bg-[#10b981]" />
               <span>Keyring: Connected</span>
             </>
+          ) : keyringState.status === "checking" ? (
+            <>
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#5c6373]" />
+              <span>Keyring: Checking…</span>
+            </>
+          ) : (
+            <span
+              className="inline-flex items-center gap-2 text-amber-300"
+              title={keyringState.detail ?? "OS keyring is unavailable"}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              <span>Keyring: Unavailable</span>
+            </span>
           )}
         </div>
         <span className="font-mono tabular-nums text-[#666d7d]">
