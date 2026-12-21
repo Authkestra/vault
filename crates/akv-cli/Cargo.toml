@@ -1,0 +1,23 @@
+[package]
+name = "akv-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "akv"
+path = "src/main.rs"
+
+[dependencies]
+authkestra-vault-core = { path = "../authkestra-vault-core" }
+clap = { version = "4", features = ["derive"] }
+dotenvy = "0.15"
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+authkestra-vault-core = { path = "../authkestra-vault-core", features = ["mock-keyring"] }
+tempfile.workspace = true

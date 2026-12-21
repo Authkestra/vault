@@ -7,7 +7,7 @@ import FixDrawer from "./components/FixDrawer";
 import { errorMessage } from "./lib/utils";
 
 /**
- * Authkestra Vault dashboard.
+ * akv dashboard.
  *
  * A scan streams `ScanEvent`s through a typed Tauri `Channel`: findings are
  * appended to state as they arrive and the scan is marked complete when the
@@ -81,10 +81,10 @@ export default function App() {
             </span>
             <div>
               <h1 className="text-sm font-semibold tracking-tight">
-                Authkestra Vault
+                akv
               </h1>
               <p className="text-[11px] text-neutral-500">
-                Local-first secret exposure scanner
+                Local Secret Manager
               </p>
             </div>
           </div>
@@ -126,7 +126,7 @@ export default function App() {
         />
 
         <p className="pb-2 text-center text-[11px] text-neutral-600">
-          Secrets never leave this machine. Findings store only masked previews
+          akv keeps secrets on this machine. Findings store only masked previews
           and SHA-256 fingerprints.
         </p>
       </main>

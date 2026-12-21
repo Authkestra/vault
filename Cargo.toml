@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/authkestra-vault-core", "apps/desktop/src-tauri"]
+members = ["crates/authkestra-vault-core", "crates/akv-cli", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

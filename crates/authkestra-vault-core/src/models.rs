@@ -86,6 +86,7 @@ pub enum FixAction {
         file_path: String,
         line_number: Option<usize>,
         fingerprint: String,
+        #[serde(default = "default_keyring_service")]
         service: String,
         account: String,
     },
@@ -101,6 +102,10 @@ pub struct FixPreview {
 
 fn default_max_file_size_bytes() -> u64 {
     DEFAULT_MAX_FILE_SIZE_BYTES
+}
+
+fn default_keyring_service() -> String {
+    crate::fixes::DEFAULT_KEYRING_SERVICE.to_owned()
 }
 
 #[cfg(test)]

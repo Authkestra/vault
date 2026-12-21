@@ -494,7 +494,7 @@ function describeAction(action: FixRequest): string {
     case "add_claude_deny_rule":
       return "Add a matching deny rule to ~/.claude/settings.json so Claude Code cannot read this file.";
     case "move_to_keyring":
-      return "Store this secret in the OS keyring and replace it with a keyring reference.";
+      return "Store this secret in the OS keyring under akv and replace it with a keyring://akv/ reference for akv run.";
   }
 }
 
@@ -516,7 +516,7 @@ function changeSummary(action: FixRequest, unchanged: boolean): string {
     case "add_claude_deny_rule":
       return "Adds a deny rule to permissions.deny";
     case "move_to_keyring":
-      return "Moves this secret to the OS keyring and replaces it with a keyring reference";
+      return "Moves this secret to the OS keyring and replaces it with a keyring://akv/ reference";
   }
 }
 

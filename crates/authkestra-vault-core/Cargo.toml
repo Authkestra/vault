@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 
+[features]
+mock-keyring = []
+
 [dependencies]
 dirs.workspace = true
 hex.workspace = true
