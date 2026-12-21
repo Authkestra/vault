@@ -55,6 +55,9 @@ export default function VaultManager() {
   const copyTimerRef = useRef<number | null>(null);
 
   const [addOpen, setAddOpen] = useState(false);
+  const headerAddButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addOpenerRef = useRef<HTMLElement | null>(null);
+  const wasAddOpenRef = useRef(false);
 
   const [rotatingKey, setRotatingKey] = useState<string | null>(null);
   const [rotateSecret, setRotateSecret] = useState("");
@@ -66,9 +69,31 @@ export default function VaultManager() {
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deleteBusyKey, setDeleteBusyKey] = useState<string | null>(null);
 
+  function openAddModal(trigger?: HTMLElement | null) {
+    addOpenerRef.current =
+      trigger ??
+      (document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null);
+    setAddOpen(true);
+  }
+
   const closeAddModal = useCallback(() => {
     setAddOpen(false);
   }, []);
+
+  useEffect(() => {
+    if (wasAddOpenRef.current && !addOpen) {
+      const opener = addOpenerRef.current;
+      addOpenerRef.current = null;
+      if (opener && opener.isConnected) {
+        opener.focus();
+      } else {
+        headerAddButtonRef.current?.focus();
+      }
+    }
+    wasAddOpenRef.current = addOpen;
+  }, [addOpen]);
 
   const loadSecrets = useCallback(async (isCancelled?: () => boolean) => {
     setIsLoading(true);
@@ -246,8 +271,9 @@ export default function VaultManager() {
               {isLoading ? "Loading…" : "Refresh"}
             </button>
             <button
+              ref={headerAddButtonRef}
               type="button"
-              onClick={() => setAddOpen(true)}
+              onClick={(event) => openAddModal(event.currentTarget)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400/60 hover:bg-emerald-500/20"
             >
               <PlusIcon />
@@ -291,7 +317,7 @@ export default function VaultManager() {
               </p>
               <button
                 type="button"
-                onClick={() => setAddOpen(true)}
+                onClick={(event) => openAddModal(event.currentTarget)}
                 className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400/60 hover:bg-emerald-500/20"
               >
                 <PlusIcon />
@@ -490,20 +516,22 @@ function AddSecretModal({ onClose, onSaved }: AddSecretModalProps) {
   const [description, setDescription] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const accountInputRef = useRef<HTMLInputElement | null>(null);
   const savingRef = useRef(saving);
   savingRef.current = saving;
 
   useEffect(() => {
-    const previousFocus =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
+    const dialog = dialogRef.current;
+    if (!dialog) {
+      return;
+    }
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+    accountInputRef.current?.focus();
+
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !savingRef.current) {
-        onClose();
-        return;
-      }
       if (event.key !== "Tab" || !dialogRef.current) {
         return;
       }
@@ -537,10 +565,12 @@ function AddSecretModal({ onClose, onSaved }: AddSecretModalProps) {
         first.focus();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
+    dialog.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      previousFocus?.focus();
+      dialog.removeEventListener("keydown", handleKeyDown);
+      if (dialog.open) {
+        dialog.close();
+      }
     };
   }, [onClose]);
 
@@ -581,24 +611,23 @@ function AddSecretModal({ onClose, onSaved }: AddSecretModalProps) {
   const previewAccount = account.trim() || "<account>";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        className="absolute inset-0 bg-black/65 backdrop-blur-sm"
-        aria-hidden="true"
-        onClick={() => {
-          if (!saving) {
-            onClose();
-          }
-        }}
-      />
-
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-secret-modal-title"
-        className="relative z-10 w-full max-w-md overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-900 shadow-2xl"
-      >
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="add-secret-modal-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!savingRef.current) {
+          onClose();
+        }
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current && !savingRef.current) {
+          onClose();
+        }
+      }}
+      className="m-auto w-[calc(100%-2rem)] max-w-md overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-900 p-0 text-neutral-100 shadow-2xl backdrop:bg-black/65 backdrop:backdrop-blur-sm"
+    >
+      <div>
         <header className="flex items-center justify-between border-b border-neutral-800 px-5 py-4">
           <div>
             <h3
@@ -641,10 +670,10 @@ function AddSecretModal({ onClose, onSaved }: AddSecretModalProps) {
               Account
             </label>
             <input
+              ref={accountInputRef}
               id="vault-account"
               type="text"
               required
-              autoFocus
               spellCheck={false}
               value={account}
               onChange={(event) => setAccount(event.target.value)}
@@ -745,7 +774,7 @@ function AddSecretModal({ onClose, onSaved }: AddSecretModalProps) {
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
   );
 }
 
