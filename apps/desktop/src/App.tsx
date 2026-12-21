@@ -4,7 +4,10 @@ import type { Finding, ScanEvent } from "./types";
 import ScopeSelector from "./components/ScopeSelector";
 import FindingsList from "./components/FindingsList";
 import FixDrawer from "./components/FixDrawer";
+import VaultManager from "./components/VaultManager";
 import { errorMessage } from "./lib/utils";
+
+type AppView = "scanner" | "vault";
 
 /**
  * akv dashboard.
@@ -14,6 +17,7 @@ import { errorMessage } from "./lib/utils";
  * backend sends `Finished`.
  */
 export default function App() {
+  const [activeView, setActiveView] = useState<AppView>("scanner");
   const [findings, setFindings] = useState<Finding[]>([]);
   const [isScanning, setIsScanning] = useState(false);
   const [scanTotal, setScanTotal] = useState<number | null>(null);
@@ -71,6 +75,13 @@ export default function App() {
     setSelectedFinding(null);
   }, []);
 
+  const handleViewChange = useCallback((view: AppView) => {
+    setActiveView(view);
+    if (view === "vault") {
+      setSelectedFinding(null);
+    }
+  }, []);
+
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100">
       <header className="sticky top-0 z-10 border-b border-neutral-800 bg-neutral-950/90 backdrop-blur">
@@ -89,6 +100,38 @@ export default function App() {
             </div>
           </div>
 
+          <div
+            role="tablist"
+            aria-label="Workspace view"
+            className="inline-flex items-center rounded-xl border border-neutral-800 bg-neutral-900 p-1"
+          >
+            {(
+              [
+                { id: "scanner", label: "Scanner" },
+                { id: "vault", label: "Vault" },
+              ] as const
+            ).map((tab) => {
+              const active = activeView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleViewChange(tab.id)}
+                  className={[
+                    "rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                    active
+                      ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                      : "border border-transparent text-neutral-400 hover:text-neutral-200",
+                  ].join(" ")}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
           <ScanStatus
             isScanning={isScanning}
             count={findings.length}
@@ -98,37 +141,43 @@ export default function App() {
       </header>
 
       <main className="mx-auto w-full max-w-5xl space-y-4 px-5 py-5">
-        <ScopeSelector isScanning={isScanning} onScan={handleScan} />
+        {activeView === "scanner" ? (
+          <>
+            <ScopeSelector isScanning={isScanning} onScan={handleScan} />
 
-        {error && (
-          <div
-            role="alert"
-            className="flex items-start justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
-          >
-            <p className="break-words">
-              <span className="font-semibold">Scan failed.</span> {error}
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+              >
+                <p className="break-words">
+                  <span className="font-semibold">Scan failed.</span> {error}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  className="shrink-0 rounded px-2 py-0.5 text-red-200 transition-colors hover:bg-red-500/20"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            <FindingsList
+              findings={findings}
+              isScanning={isScanning}
+              onFix={handleFix}
+              onSnoozed={handleSnoozed}
+            />
+
+            <p className="pb-2 text-center text-[11px] text-neutral-600">
+              akv keeps secrets on this machine. Findings store only masked
+              previews and SHA-256 fingerprints.
             </p>
-            <button
-              type="button"
-              onClick={() => setError(null)}
-              className="shrink-0 rounded px-2 py-0.5 text-red-200 transition-colors hover:bg-red-500/20"
-            >
-              Dismiss
-            </button>
-          </div>
+          </>
+        ) : (
+          <VaultManager />
         )}
-
-        <FindingsList
-          findings={findings}
-          isScanning={isScanning}
-          onFix={handleFix}
-          onSnoozed={handleSnoozed}
-        />
-
-        <p className="pb-2 text-center text-[11px] text-neutral-600">
-          akv keeps secrets on this machine. Findings store only masked previews
-          and SHA-256 fingerprints.
-        </p>
       </main>
 
       <FixDrawer

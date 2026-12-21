@@ -100,6 +100,20 @@ pub struct FixPreview {
     pub after_snippet: String,
 }
 
+/// Non-sensitive metadata for a secret stored in the OS keyring.
+///
+/// Raw secret values are never stored in SQLite or returned by the store;
+/// this record only tracks the keyring reference (`service`, `account`) and
+/// optional context for display in the desktop Vault manager.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct VaultSecretMeta {
+    pub service: String,
+    pub account: String,
+    pub description: Option<String>,
+    pub source_file: Option<String>,
+    pub updated_at: String,
+}
+
 fn default_max_file_size_bytes() -> u64 {
     DEFAULT_MAX_FILE_SIZE_BYTES
 }
