@@ -25,6 +25,15 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": "all",
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libsecret-1-0",
+          "libayatana-appindicator3-1"
+        ]
+      }
+    }
   }
 }
