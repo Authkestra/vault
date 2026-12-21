@@ -3,8 +3,9 @@
 mod commands;
 
 use commands::{
-    AppState, apply_fix, delete_vault_secret, get_default_scan_roots, list_vault_secrets,
-    preview_fix, record_vault_secret_meta, snooze_finding, start_scan, upsert_vault_secret,
+    AppState, apply_fix, check_keyring_status, delete_vault_secret, get_default_scan_roots,
+    get_home_dir, list_vault_secrets, preview_fix, record_vault_secret_meta, snooze_finding,
+    start_scan, upsert_vault_secret,
 };
 
 /// Start the Tauri application.
@@ -13,6 +14,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
+            get_home_dir,
+            check_keyring_status,
             get_default_scan_roots,
             start_scan,
             snooze_finding,

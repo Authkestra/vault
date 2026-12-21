@@ -23,13 +23,21 @@ const SKIP_DIRECTORIES: &[&str] = &[
     ".git",
     "node_modules",
     "target",
+    ".turbo",
+    ".next",
+    ".nuxt",
+    ".cache",
+    ".parcel-cache",
+    ".vite",
+    ".svelte-kit",
+    ".gradle",
     "dist",
     "build",
-    ".next",
+    "out",
+    "coverage",
+    "__pycache__",
     ".venv",
     "venv",
-    "__pycache__",
-    ".cache",
 ];
 
 #[derive(Debug, Error)]
@@ -189,11 +197,18 @@ where
                     continue;
                 };
 
-                for rule_match in crate::rules::detect_line(&line, file_kind) {
+                for (match_index, rule_match) in crate::rules::detect_line(&line, file_kind)
+                    .into_iter()
+                    .enumerate()
+                {
                     let line_number = index + 1;
                     let id = sha256_hex(&format!(
-                        "{}:{}:{}",
-                        file_path, line_number, rule_match.rule_id
+                        "{}:{}:{}:{}:{}",
+                        file_path,
+                        line_number,
+                        rule_match.rule_id,
+                        rule_match.fingerprint,
+                        match_index
                     ));
                     let is_git_ignored =
                         *git_ignored.get_or_insert_with(|| crate::git::check_git_ignored(path));
@@ -394,7 +409,10 @@ mod tests {
         assert_eq!(finding.file_path, root.join(".env").to_string_lossy());
         assert_eq!(
             finding.id,
-            sha256_hex(&format!("{}:1:generic-env-secret", finding.file_path))
+            sha256_hex(&format!(
+                "{}:1:generic-env-secret:{}:0",
+                finding.file_path, finding.fingerprint
+            ))
         );
         assert_eq!(finding.id.len(), 64);
         assert!(!finding.masked_preview.contains("Ab9Kx3Qw8Lm2Tz6R5Vp8Yc")); // gitleaks:allow
@@ -490,6 +508,63 @@ mod tests {
 
         assert_eq!(count, 0);
         assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn skips_common_build_and_cache_directories() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for dir in [
+            ".turbo",
+            ".next",
+            ".nuxt",
+            ".cache",
+            ".parcel-cache",
+            ".vite",
+            ".svelte-kit",
+            ".gradle",
+            "dist",
+            "build",
+            "out",
+            "coverage",
+            "__pycache__",
+            ".venv",
+            "venv",
+        ] {
+            let nested = root.join(dir).join("sub");
+            fs::create_dir_all(&nested).unwrap();
+            fs::write(
+                nested.join(".env"),
+                "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n", // gitleaks:allow
+            )
+            .unwrap();
+        }
+
+        let (count, findings) = collect(&scan_config(root, 1_048_576));
+
+        assert_eq!(count, 0);
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn assigns_unique_ids_to_multiple_findings_on_same_minified_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let key_a = "sk-proj-Ab9Kx3Qw8Lm2Tz6R5Vp8Yc12"; // gitleaks:allow
+        let key_b = "sk-proj-Zz4Mn7Pq2Rs8Tv1W6Xy9Bc34"; // gitleaks:allow
+        let content = format!(r#"{{"a":"{key_a}","b":"{key_b}","c":"{key_a}"}}"#);
+        fs::write(root.join("config.json"), content).unwrap();
+
+        let (count, findings) = collect(&scan_config(root, 1_048_576));
+
+        assert_eq!(count, 3);
+        assert_eq!(findings.len(), 3);
+        let unique_ids: HashSet<&str> = findings.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(unique_ids.len(), 3);
+        for finding in &findings {
+            assert_eq!(finding.id.len(), 64);
+            assert_eq!(finding.line_number, Some(1));
+        }
     }
 
     #[test]
