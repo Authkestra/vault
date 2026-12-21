@@ -8,6 +8,7 @@ import type {
   FixRequest,
   PendingVaultMeta,
 } from "../types";
+import { pendingMetaKey, type PendingMetadataRecovery } from "../App";
 import { buildUnifiedDiff, type UnifiedDiff } from "../lib/diff";
 import {
   CATEGORY_LABELS,
@@ -22,6 +23,10 @@ interface FixDrawerProps {
   onClose: () => void;
   /** Called after `apply_fix` succeeds so the parent can drop the finding. */
   onResolved: (id: string) => void;
+  onPendingVaultMeta: (meta: PendingVaultMeta, warning: string) => void;
+  pendingMetadata: PendingMetadataRecovery[];
+  retryingMetaKeys: Set<string>;
+  onRetryVaultMeta: (meta: PendingVaultMeta) => Promise<void>;
 }
 
 const ACTION_TITLES: Record<FixKind, string> = {
@@ -42,6 +47,10 @@ export default function FixDrawer({
   finding,
   onClose,
   onResolved,
+  onPendingVaultMeta,
+  pendingMetadata,
+  retryingMetaKeys,
+  onRetryVaultMeta,
 }: FixDrawerProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [preview, setPreview] = useState<FixPreview | null>(null);
@@ -51,10 +60,9 @@ export default function FixDrawer({
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applied, setApplied] = useState(false);
-  const [metadataWarning, setMetadataWarning] = useState<string | null>(null);
-  const [pendingVaultMeta, setPendingVaultMeta] =
-    useState<PendingVaultMeta | null>(null);
-  const [retryingMeta, setRetryingMeta] = useState(false);
+  const [appliedPendingKey, setAppliedPendingKey] = useState<string | null>(
+    null,
+  );
   const [denyRuleApplied, setDenyRuleApplied] = useState(false);
   const userSelectedAction = useRef(false);
   const selectedIndexRef = useRef(selectedIndex);
@@ -128,8 +136,6 @@ export default function FixDrawer({
             setPreviewMode("diff");
             setApplied(false);
             setApplyError(null);
-            setMetadataWarning(null);
-            setPendingVaultMeta(null);
           }
         }
       })
@@ -209,8 +215,6 @@ export default function FixDrawer({
     setPreviewMode("diff");
     setApplied(false);
     setApplyError(null);
-    setMetadataWarning(null);
-    setPendingVaultMeta(null);
   }
 
   async function handleApply() {
@@ -221,16 +225,20 @@ export default function FixDrawer({
 
     setApplying(true);
     setApplyError(null);
-    setMetadataWarning(null);
-    setPendingVaultMeta(null);
+    setAppliedPendingKey(null);
 
     try {
       const result = await invoke<ApplyFixResult>("apply_fix", {
         request: selectedAction,
       });
       setApplied(true);
-      setMetadataWarning(result?.warning ?? null);
-      setPendingVaultMeta(result?.pending_vault_meta ?? null);
+      if (result?.pending_vault_meta) {
+        const warning =
+          result.warning ??
+          `Secret moved to keyring://${result.pending_vault_meta.service}/${result.pending_vault_meta.account}, but Vault metadata could not be saved.`;
+        setAppliedPendingKey(pendingMetaKey(result.pending_vault_meta));
+        onPendingVaultMeta(result.pending_vault_meta, warning);
+      }
       onResolved(findingId);
     } catch (cause) {
       setApplyError(errorMessage(cause));
@@ -239,23 +247,14 @@ export default function FixDrawer({
     }
   }
 
-  async function handleRetryMetadata() {
-    if (!pendingVaultMeta) {
-      return;
-    }
-    setRetryingMeta(true);
-    try {
-      await invoke("record_vault_secret_meta", { meta: pendingVaultMeta });
-      setMetadataWarning(null);
-      setPendingVaultMeta(null);
-    } catch (cause) {
-      setMetadataWarning(
-        `Secret is stored in keyring://${pendingVaultMeta.service}/${pendingVaultMeta.account}, but Vault metadata could not be saved: ${errorMessage(cause)}`,
-      );
-    } finally {
-      setRetryingMeta(false);
-    }
-  }
+  const activePending = appliedPendingKey
+    ? (pendingMetadata.find(
+        (item) => pendingMetaKey(item.meta) === appliedPendingKey,
+      ) ?? null)
+    : null;
+  const retryingActivePending = activePending
+    ? retryingMetaKeys.has(pendingMetaKey(activePending.meta))
+    : false;
 
   const lineSuffix =
     finding.line_number !== null ? `:${finding.line_number}` : "";
@@ -471,23 +470,23 @@ export default function FixDrawer({
             </div>
           )}
 
-          {metadataWarning && (
+          {activePending && (
             <div
               role="alert"
               className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
             >
               <p className="font-semibold">Vault metadata needs retry</p>
-              <p className="break-words text-amber-200/90">{metadataWarning}</p>
-              {pendingVaultMeta && (
-                <button
-                  type="button"
-                  onClick={() => void handleRetryMetadata()}
-                  disabled={retryingMeta}
-                  className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {retryingMeta ? "Retrying…" : "Retry saving metadata"}
-                </button>
-              )}
+              <p className="break-words text-amber-200/90">
+                {activePending.warning}
+              </p>
+              <button
+                type="button"
+                onClick={() => void onRetryVaultMeta(activePending.meta)}
+                disabled={retryingActivePending}
+                className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {retryingActivePending ? "Retrying…" : "Retry saving metadata"}
+              </button>
             </div>
           )}
 

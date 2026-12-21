@@ -179,7 +179,7 @@ pub fn apply_fix(
         },
         |service, account, file_path| {
             let store = FindingStore::open_default().map_err(|error| error.to_string())?;
-            record_migrated_secret_meta(&store, service, account, file_path)
+            record_migrated_secret_meta(&store, service, account, file_path).map(|_| ())
         },
     )
 }
@@ -231,11 +231,7 @@ pub fn record_vault_secret_meta(meta: PendingVaultMeta) -> Result<VaultSecretMet
     let service = validate_keyring_identifier("service", &meta.service)?;
     let account = validate_keyring_identifier("account", &meta.account)?;
     let store = FindingStore::open_default().map_err(|error| error.to_string())?;
-    record_migrated_secret_meta(&store, &service, &account, &meta.source_file)?;
-    store
-        .get_secret_meta(&service, &account)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "saved vault metadata could not be read back".to_owned())
+    record_migrated_secret_meta(&store, &service, &account, &meta.source_file)
 }
 
 /// List non-sensitive metadata for all secrets managed in the Vault.
@@ -292,7 +288,7 @@ fn upsert_vault_secret_in_store(
 ) -> Result<VaultSecretMeta, String> {
     upsert_vault_secret_with(store, service, account, secret, description, |meta| {
         store
-            .upsert_secret_meta(meta)
+            .upsert_secret_meta_returning(meta)
             .map_err(|error| error.to_string())
     })
 }
@@ -306,7 +302,7 @@ fn upsert_vault_secret_with<F>(
     persist_meta: F,
 ) -> Result<VaultSecretMeta, String>
 where
-    F: FnOnce(&VaultSecretMeta) -> Result<(), String>,
+    F: FnOnce(&VaultSecretMeta) -> Result<VaultSecretMeta, String>,
 {
     let service = validate_keyring_identifier("service", &service)?;
     let account = validate_keyring_identifier("account", &account)?;
@@ -330,10 +326,6 @@ where
         None => existing.and_then(|meta| meta.description),
     };
 
-    // Kept strictly in local memory for rollback if metadata persistence fails.
-    let previous_secret = authkestra_vault_core::keyring_store::get_secret(&service, &account)
-        .map_err(|error| error.to_string())?;
-
     authkestra_vault_core::keyring_store::set_secret(&service, &account, &secret)
         .map_err(|error| error.to_string())?;
 
@@ -344,29 +336,13 @@ where
         source_file,
         updated_at: String::new(),
     };
-    if let Err(meta_error) = persist_meta(&meta) {
-        let rollback = match previous_secret {
-            Some(previous) => {
-                authkestra_vault_core::keyring_store::set_secret(&service, &account, &previous)
-                    .map_err(|error| error.to_string())
-            }
-            None => authkestra_vault_core::keyring_store::delete_secret(&service, &account)
-                .map_err(|error| error.to_string()),
-        };
-        return match rollback {
-            Ok(()) => Err(format!(
-                "could not save Vault metadata (OS keyring change was rolled back): {meta_error}"
-            )),
-            Err(rollback_error) => Err(format!(
-                "secret was updated in OS keyring (keyring://{service}/{account}), but Vault metadata could not be saved ({meta_error}) and rollback failed ({rollback_error})"
-            )),
-        };
-    }
-
-    store
-        .get_secret_meta(&service, &account)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "saved vault metadata could not be read back".to_owned())
+    persist_meta(&meta).map_err(|meta_error| {
+        // Do not overwrite/delete the keyring entry here without cross-process
+        // coordination, because a competing writer may have stored a newer value.
+        format!(
+            "secret was saved in the OS keyring (keyring://{service}/{account}), but local Vault metadata could not be saved ({meta_error}); retry saving to record the Vault metadata row"
+        )
+    })
 }
 
 fn delete_vault_secret_in_store(
@@ -407,7 +383,7 @@ fn record_migrated_secret_meta(
     service: &str,
     account: &str,
     source_file: &str,
-) -> Result<(), String> {
+) -> Result<VaultSecretMeta, String> {
     let service = {
         let trimmed = service.trim();
         if trimmed.is_empty() {
@@ -428,7 +404,7 @@ fn record_migrated_secret_meta(
         updated_at: String::new(),
     };
     store
-        .upsert_secret_meta(&meta)
+        .upsert_secret_meta_returning(&meta)
         .map_err(|error| error.to_string())
 }
 
@@ -886,11 +862,11 @@ mod tests {
     }
 
     #[test]
-    fn upsert_vault_secret_rolls_back_keyring_on_metadata_write_failure() {
+    fn upsert_vault_secret_preserves_keyring_and_reports_partial_failure_on_metadata_error() {
         authkestra_vault_core::keyring_store::test_support::use_mock_keyring();
         let store = FindingStore::in_memory().unwrap();
-        let service = "akv-rollback-test".to_owned();
-        let new_account = "NEW_ENTRY_ROLLBACK".to_owned();
+        let service = "akv-partial-upsert-test".to_owned();
+        let new_account = "NEW_ENTRY_PARTIAL".to_owned();
 
         let add_error = upsert_vault_secret_with(
             &store,
@@ -901,14 +877,15 @@ mod tests {
             |_| Err("simulated db error".to_owned()),
         )
         .unwrap_err();
-        assert!(add_error.contains("rolled back"));
+        assert!(add_error.contains("saved in the OS keyring"));
         assert!(add_error.contains("simulated db error"));
+        // New secret stays in keyring instead of being blindly deleted.
         assert_eq!(
             authkestra_vault_core::keyring_store::get_secret(&service, &new_account).unwrap(),
-            None
+            Some("new-secret".to_owned())
         );
 
-        let existing_account = "ROTATE_ENTRY_ROLLBACK".to_owned();
+        let existing_account = "CONCURRENT_ENTRY".to_owned();
         upsert_vault_secret_in_store(
             &store,
             service.clone(),
@@ -922,16 +899,50 @@ mod tests {
             &store,
             service.clone(),
             existing_account.clone(),
-            "replacement-secret".to_owned(),
+            "our-rotation".to_owned(),
             None,
-            |_| Err("disk full".to_owned()),
+            |_| {
+                // Simulate a competing writer updating the keyring before metadata fails.
+                authkestra_vault_core::keyring_store::set_secret(
+                    &service,
+                    &existing_account,
+                    "concurrent-newer-secret",
+                )
+                .unwrap();
+                Err("disk full".to_owned())
+            },
         )
         .unwrap_err();
-        assert!(rotate_error.contains("rolled back"));
+        assert!(rotate_error.contains("saved in the OS keyring"));
         assert!(rotate_error.contains("disk full"));
         assert_eq!(
             authkestra_vault_core::keyring_store::get_secret(&service, &existing_account).unwrap(),
-            Some("original-secret".to_owned())
+            Some("concurrent-newer-secret".to_owned())
+        );
+
+        // Returns persisted row directly without requiring a separate readback.
+        let returned = upsert_vault_secret_with(
+            &store,
+            service.clone(),
+            "DIRECT_RETURN_KEY".to_owned(),
+            "direct-secret".to_owned(),
+            Some("direct".to_owned()),
+            |meta| {
+                Ok(VaultSecretMeta {
+                    updated_at: "2099-04-01T00:00:00Z".to_owned(),
+                    ..meta.clone()
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(returned.account, "DIRECT_RETURN_KEY");
+        assert_eq!(returned.description.as_deref(), Some("direct"));
+        assert_eq!(returned.updated_at, "2099-04-01T00:00:00Z");
+        assert!(
+            store
+                .get_secret_meta(&service, "DIRECT_RETURN_KEY")
+                .unwrap()
+                .is_none()
         );
     }
 

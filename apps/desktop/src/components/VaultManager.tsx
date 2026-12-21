@@ -47,7 +47,11 @@ function formatUpdatedAt(iso: string): string {
  * Secret values entered for Add or Rotate are masked inputs sent straight to
  * the backend IPC command and cleared from component state immediately.
  */
-export default function VaultManager() {
+interface VaultManagerProps {
+  refreshToken?: number;
+}
+
+export default function VaultManager({ refreshToken = 0 }: VaultManagerProps) {
   const [secrets, setSecrets] = useState<VaultSecretMeta[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,13 +65,19 @@ export default function VaultManager() {
 
   const [rotatingKey, setRotatingKey] = useState<string | null>(null);
   const [rotateSecret, setRotateSecret] = useState("");
-  const [rotateBusyKey, setRotateBusyKey] = useState<string | null>(null);
+  const [pendingRotateKeys, setPendingRotateKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const pendingRotateKeysRef = useRef<Set<string>>(new Set());
   const [rotateError, setRotateError] = useState<string | null>(null);
   const activeRotateKeyRef = useRef<string | null>(null);
   const rotateRequestIdRef = useRef(0);
 
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
-  const [deleteBusyKey, setDeleteBusyKey] = useState<string | null>(null);
+  const [pendingDeleteKeys, setPendingDeleteKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const pendingDeleteKeysRef = useRef<Set<string>>(new Set());
 
   function openAddModal(trigger?: HTMLElement | null) {
     addOpenerRef.current =
@@ -120,7 +130,7 @@ export default function VaultManager() {
     return () => {
       cancelled = true;
     };
-  }, [loadSecrets]);
+  }, [loadSecrets, refreshToken]);
 
   useEffect(() => {
     return () => {
@@ -184,10 +194,14 @@ export default function VaultManager() {
     }
 
     const targetKey = entryKey(entry.service, entry.account);
+    if (pendingRotateKeysRef.current.has(targetKey)) {
+      return;
+    }
     const requestId = ++rotateRequestIdRef.current;
     // Clear submitted secret from component state before awaiting IPC.
     setRotateSecret("");
-    setRotateBusyKey(targetKey);
+    pendingRotateKeysRef.current.add(targetKey);
+    setPendingRotateKeys((current) => new Set(current).add(targetKey));
     setRotateError(null);
     try {
       const saved = await invoke<VaultSecretMeta>("upsert_vault_secret", {
@@ -215,13 +229,22 @@ export default function VaultManager() {
         setError(`Could not rotate ${entry.account}: ${message}`);
       }
     } finally {
-      setRotateBusyKey((current) => (current === targetKey ? null : current));
+      pendingRotateKeysRef.current.delete(targetKey);
+      setPendingRotateKeys((current) => {
+        const next = new Set(current);
+        next.delete(targetKey);
+        return next;
+      });
     }
   }
 
   async function handleDelete(entry: VaultSecretMeta) {
     const key = entryKey(entry.service, entry.account);
-    setDeleteBusyKey(key);
+    if (pendingDeleteKeysRef.current.has(key)) {
+      return;
+    }
+    pendingDeleteKeysRef.current.add(key);
+    setPendingDeleteKeys((current) => new Set(current).add(key));
     setError(null);
     try {
       await invoke("delete_vault_secret", {
@@ -240,7 +263,12 @@ export default function VaultManager() {
     } catch (cause) {
       setError(`Could not delete secret: ${errorMessage(cause)}`);
     } finally {
-      setDeleteBusyKey((current) => (current === key ? null : current));
+      pendingDeleteKeysRef.current.delete(key);
+      setPendingDeleteKeys((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
     }
   }
 
@@ -330,9 +358,9 @@ export default function VaultManager() {
               const uri = keyringUri(entry.service, entry.account);
               const isCopied = copiedKey === key;
               const isRotating = rotatingKey === key;
-              const isRotateBusy = rotateBusyKey === key;
+              const isRotateBusy = pendingRotateKeys.has(key);
               const isConfirmingDelete = confirmDeleteKey === key;
-              const isDeleting = deleteBusyKey === key;
+              const isDeleting = pendingDeleteKeys.has(key);
 
               return (
                 <article
@@ -426,7 +454,8 @@ export default function VaultManager() {
                             cancelRotate();
                             setConfirmDeleteKey(key);
                           }}
-                          className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300 transition-colors hover:border-red-400/50 hover:bg-red-500/20"
+                          disabled={isDeleting || isRotateBusy}
+                          className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300 transition-colors hover:border-red-400/50 hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Delete
                         </button>
