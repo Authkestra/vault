@@ -35,7 +35,7 @@ pub enum FindingCategory {
 /// raw value is intentionally absent from this struct.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Finding {
-    /// SHA-256 hex of `file_path + ":" + line_number + ":" + rule_id`.
+    /// SHA-256 hex of `file_path + ":" + line_number + ":" + rule_id + ":" + fingerprint + ":" + match_index`.
     pub id: String,
     /// SHA-256 hex of the matched secret value. Never the secret itself.
     pub fingerprint: String,

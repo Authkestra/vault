@@ -257,22 +257,7 @@ export default function FixDrawer({
   }, [selectedAction]);
 
   if (!finding) {
-    return (
-      <aside
-        aria-label="Finding inspector"
-        className="flex h-full w-[420px] max-w-[44%] shrink-0 flex-col items-center justify-center border-l border-[#22252d] bg-[#14161a] px-8 text-center"
-      >
-        <div className="flex h-9 w-9 items-center justify-center rounded-md border border-[#242833] bg-[#0e0f12] text-[#5c6373]">
-          <InspectorIcon />
-        </div>
-        <h2 className="mt-3 text-[13px] font-medium text-[#d1d5db]">
-          No finding selected
-        </h2>
-        <p className="mt-1 max-w-[240px] text-[12px] text-[#666d7d]">
-          Select a finding or use ↑ / ↓ to inspect details and preview fixes.
-        </p>
-      </aside>
-    );
+    return null;
   }
 
   function selectAction(index: number) {
@@ -850,24 +835,6 @@ function CheckIcon() {
       strokeLinejoin="round"
     >
       <path d="m3.5 8.5 3 3 6-6.5" />
-    </svg>
-  );
-}
-
-function InspectorIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className="h-4 w-4"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M14 4v16" />
     </svg>
   );
 }

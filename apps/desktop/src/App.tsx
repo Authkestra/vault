@@ -218,7 +218,9 @@ export default function App() {
   }, []);
 
   const handleSelectFinding = useCallback((finding: Finding) => {
-    setSelectedFinding(finding);
+    setSelectedFinding((current) =>
+      current?.id === finding.id ? null : finding,
+    );
   }, []);
 
   const handleCloseDrawer = useCallback(() => {
@@ -546,10 +548,10 @@ export default function App() {
           </div>
         </main>
 
-        {/* Right Docked Inspector Pane (Scanner view) */}
-        {activeView === "scanner" && (
+        {/* Right Docked Inspector Pane (Scanner view, shown when a finding is selected) */}
+        {activeView === "scanner" && selectedFinding !== null && (
           <FixDrawer
-            key={selectedFinding?.id ?? "empty"}
+            key={selectedFinding.id}
             finding={selectedFinding}
             onClose={handleCloseDrawer}
             onResolved={handleResolved}

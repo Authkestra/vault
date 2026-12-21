@@ -63,7 +63,7 @@ fn compiled_rules() -> &'static [CompiledRule] {
             },
             CompiledRule {
                 rule_id: "openai-key",
-                regex: Regex::new(r"sk-(?:proj-|live-)?[A-Za-z0-9_-]{20,}")
+                regex: Regex::new(r"sk-(?:proj-|svcacct-|admin-|live-)?[A-Za-z0-9_-]{20,}")
                     .expect("static openai regex is valid"),
                 severity: Severity::High,
                 category: FindingCategory::HardcodedSecret,
@@ -130,7 +130,7 @@ pub fn detect_line(line: &str, file_kind: FileKind) -> Vec<RuleMatch> {
             }
 
             let raw = found.as_str();
-            if is_placeholder(raw) {
+            if is_placeholder(raw) || !is_valid_rule_match(rule.rule_id, line, found.start(), raw) {
                 continue;
             }
 
@@ -261,7 +261,7 @@ pub(crate) fn extract_secret_candidates(
         }
         for found in rule.regex.find_iter(line) {
             let raw = found.as_str();
-            if !is_placeholder(raw) {
+            if !is_placeholder(raw) && is_valid_rule_match(rule.rule_id, line, found.start(), raw) {
                 candidates.push(SecretCandidate {
                     value: raw.to_owned(),
                     start: found.start(),
@@ -277,6 +277,32 @@ pub(crate) fn extract_secret_candidates(
         candidates.push(SecretCandidate { value, start, end });
     }
     candidates
+}
+
+fn is_valid_rule_match(rule_id: &str, line: &str, match_start: usize, raw: &str) -> bool {
+    if rule_id != "openai-key" {
+        return true;
+    }
+
+    if let Some(prev) = line[..match_start].chars().next_back()
+        && (prev.is_ascii_alphanumeric() || prev == '_' || prev == '-')
+    {
+        return false;
+    }
+
+    let body = raw
+        .strip_prefix("sk-proj-")
+        .or_else(|| raw.strip_prefix("sk-svcacct-"))
+        .or_else(|| raw.strip_prefix("sk-admin-"))
+        .or_else(|| raw.strip_prefix("sk-live-"))
+        .or_else(|| raw.strip_prefix("sk-"))
+        .unwrap_or(raw);
+
+    let has_digit = body.chars().any(|c| c.is_ascii_digit());
+    let has_upper = body.chars().any(|c| c.is_ascii_uppercase());
+    let has_lower = body.chars().any(|c| c.is_ascii_lowercase());
+
+    (has_digit || (has_upper && has_lower)) && shannon_entropy(body) >= 3.2
 }
 
 /// Extract a nearby assignment/JSON key name for display, if any.
@@ -635,6 +661,36 @@ mod tests {
         );
         assert_eq!(fingerprint_secret("abc"), fingerprint);
         assert_ne!(fingerprint_secret("def"), fingerprint);
+    }
+
+    #[test]
+    fn openai_rule_rejects_word_fragments_and_lowercase_slugs_but_matches_keys() {
+        for non_secret in [
+            "task-async-maintenance-package-name",
+            r#""name": "task-async-maintenance-package-name""#,
+            "sk-async-maintenance-package-name",
+            "my-sk-proj-Ab9Kx3Qw8Lm2Tz6R5Vp8Yc12", // gitleaks:allow
+        ] {
+            assert!(
+                detect_line(non_secret, FileKind::Generic).is_empty(),
+                "expected no match for {non_secret:?}"
+            );
+        }
+
+        for secret in [
+            "sk-proj-Ab9Kx3Qw8Lm2Tz6R5Vp8Yc12",    // gitleaks:allow
+            "sk-svcacct-Ab9Kx3Qw8Lm2Tz6R5Vp8Yc12", // gitleaks:allow
+            "sk-admin-Ab9Kx3Qw8Lm2Tz6R5Vp8Yc12",   // gitleaks:allow
+            "sk-Ab9Kx3Qw8Lm2Tz6R5Vp8Yc12",         // gitleaks:allow
+        ] {
+            assert_specific_detection(
+                &format!("OPENAI_API_KEY={secret}"),
+                FileKind::Env,
+                "openai-key",
+                FindingCategory::HardcodedSecret,
+                secret,
+            );
+        }
     }
 
     #[test]
