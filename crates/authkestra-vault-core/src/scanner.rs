@@ -432,6 +432,7 @@ mod tests {
         git(&["init", "-q"]);
         git(&["config", "user.email", "test@example.com"]);
         git(&["config", "user.name", "Authkestra Test"]);
+        git(&["config", "commit.gpgsign", "false"]);
         fs::write(
             root.join(".env"),
             "CUSTOM_API_KEY=Ab9Kx3Qw8Lm2Tz6R5Vp8Yc\n", // gitleaks:allow

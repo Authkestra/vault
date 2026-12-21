@@ -85,8 +85,10 @@ pub fn check_git_tracked(path: &Path) -> bool {
     Command::new("git")
         .arg("-C")
         .arg(&root)
+        .arg("--literal-pathspecs")
         .arg("ls-files")
         .arg("--error-unmatch")
+        .arg("--")
         .arg(relative)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -188,6 +190,7 @@ mod tests {
         run(&["init", "-q"]);
         run(&["config", "user.email", "test@example.com"]);
         run(&["config", "user.name", "Authkestra Test"]);
+        run(&["config", "commit.gpgsign", "false"]);
 
         let file = root.join(".env");
         fs::write(&file, "SECRET=1\n").unwrap();
@@ -218,5 +221,44 @@ mod tests {
 
         fs::write(root.join("config").join(".gitignore"), "!app.env\n").unwrap();
         assert!(!check_git_ignored(&file));
+    }
+
+    #[test]
+    fn handles_leading_dash_and_glob_metacharacters_literally() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed: {status}");
+        };
+
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "user.name", "Authkestra Test"]);
+        run(&["config", "commit.gpgsign", "false"]);
+
+        let dash_file = root.join("-config.json");
+        fs::write(&dash_file, "{}\n").unwrap();
+        let plain_file = root.join("config1.json");
+        fs::write(&plain_file, "{}\n").unwrap();
+        let glob_file = root.join("config[1].json");
+        fs::write(&glob_file, "{}\n").unwrap();
+
+        run(&["add", "--", "-config.json", "config1.json"]);
+        run(&["commit", "-q", "-m", "track dash and plain config"]);
+
+        assert!(check_git_tracked(&dash_file));
+        assert!(check_git_tracked(&plain_file));
+        assert!(!check_git_tracked(&glob_file));
+
+        run(&["--literal-pathspecs", "add", "--", "config[1].json"]);
+        run(&["commit", "-q", "-m", "track literal glob file"]);
+
+        assert!(check_git_tracked(&glob_file));
     }
 }

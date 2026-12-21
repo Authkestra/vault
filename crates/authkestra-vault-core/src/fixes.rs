@@ -63,6 +63,10 @@ pub enum FixError {
         line_number: usize,
         finding_id: String,
     },
+    #[error(
+        "OS keyring entry '{service}/{account}' already holds a different secret; choose a distinct account to avoid overwriting it"
+    )]
+    KeyringAccountConflict { service: String, account: String },
     #[error("cannot store secret in the OS keyring: {0}")]
     Keyring(#[from] crate::keyring_store::KeyringError),
 }
@@ -184,29 +188,52 @@ fn apply_move_to_keyring(
             line_number,
         })?;
     let (line_body, line_ending) = split_line_ending(target_line);
+    if crate::rules::is_private_key_header_match(line_body, fingerprint) {
+        return Err(FixError::Unsupported(
+            "migrating private key files to the OS keyring is not supported; protect the file with .gitignore or Claude deny rules instead"
+                .to_owned(),
+        ));
+    }
     let file_kind = crate::scanner::classify_file(path);
-    let raw = extract_secret_candidates(line_body, file_kind)
+    let candidate = extract_secret_candidates(line_body, file_kind)
         .into_iter()
-        .find(|candidate| fingerprint_secret(candidate) == fingerprint)
+        .find(|candidate| fingerprint_secret(&candidate.value) == fingerprint)
         .ok_or_else(|| FixError::FileChangedSinceScan {
             path: path.to_path_buf(),
             line_number,
             finding_id: finding_id.to_owned(),
         })?;
 
-    if fingerprint_secret(&raw) != fingerprint {
-        return Err(FixError::FileChangedSinceScan {
-            path: path.to_path_buf(),
-            line_number,
-            finding_id: finding_id.to_owned(),
-        });
+    if matches!(
+        file_kind,
+        Some(crate::rules::FileKind::Env | crate::rules::FileKind::EnvExample)
+    ) && dotenv_value_span(line_body) != Some((candidate.start, candidate.end))
+    {
+        return Err(FixError::Unsupported(
+            "cannot migrate an embedded or escaped secret inside a composite .env value; move the full value manually with `akv set`"
+                .to_owned(),
+        ));
     }
 
     let service = resolve_keyring_service(service);
-    crate::keyring_store::set_secret(service, account, &raw)?;
+    if let Some(existing) = crate::keyring_store::get_secret(service, account)?
+        && fingerprint_secret(&existing) != fingerprint
+    {
+        return Err(FixError::KeyringAccountConflict {
+            service: service.to_owned(),
+            account: account.to_owned(),
+        });
+    }
+
+    crate::keyring_store::set_secret(service, account, &candidate.value)?;
 
     let placeholder = format!("keyring://{service}/{account}");
-    let replaced_line = line_body.replacen(&raw, &placeholder, 1);
+    let mut replaced_line = String::with_capacity(
+        line_body.len() - (candidate.end - candidate.start) + placeholder.len(),
+    );
+    replaced_line.push_str(&line_body[..candidate.start]);
+    replaced_line.push_str(&placeholder);
+    replaced_line.push_str(&line_body[candidate.end..]);
     let mut after = String::with_capacity(contents.len() + placeholder.len());
     for (index, piece) in contents.split_inclusive('\n').enumerate() {
         if index == line_index {
@@ -217,12 +244,108 @@ fn apply_move_to_keyring(
         }
     }
 
+    let current = fs::read_to_string(path).map_err(|source| FixError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if current != contents {
+        return Err(FixError::FileChangedSinceScan {
+            path: path.to_path_buf(),
+            line_number,
+            finding_id: finding_id.to_owned(),
+        });
+    }
+
     apply_planned_fix(&PlannedFix {
         path: path.to_path_buf(),
         before: contents,
         after,
         changed: true,
     })
+}
+
+/// Return the byte span `(start, end)` of the complete value in a single-line
+/// `.env` assignment, or `None` if the line is not a simple unescaped value
+/// that can be replaced safely with `keyring://<service>/<account>`.
+fn dotenv_value_span(line: &str) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
+        idx += 1;
+    }
+
+    if let Some(after_export) = line[idx..].strip_prefix("export")
+        && after_export.starts_with([' ', '\t'])
+    {
+        idx += "export".len();
+        while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
+            idx += 1;
+        }
+    }
+
+    let eq_rel = line[idx..].find('=')?;
+    let key = line[idx..idx + eq_rel].trim_end_matches([' ', '\t']);
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        return None;
+    }
+
+    let mut val_idx = idx + eq_rel + 1;
+    while val_idx < bytes.len() && matches!(bytes[val_idx], b' ' | b'\t') {
+        val_idx += 1;
+    }
+
+    if val_idx >= bytes.len() {
+        return None;
+    }
+
+    match bytes[val_idx] {
+        b'"' => {
+            let start = val_idx + 1;
+            let mut cursor = start;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'\\' => return None,
+                    b'"' => {
+                        let trailing = line[cursor + 1..].trim_start_matches([' ', '\t']);
+                        if trailing.is_empty() || trailing.starts_with('#') {
+                            return (start < cursor).then_some((start, cursor));
+                        }
+                        return None;
+                    }
+                    _ => cursor += 1,
+                }
+            }
+            None
+        }
+        b'\'' => {
+            let start = val_idx + 1;
+            let close_rel = line[start..].find('\'')?;
+            let end = start + close_rel;
+            let trailing = line[end + 1..].trim_start_matches([' ', '\t']);
+            if (trailing.is_empty() || trailing.starts_with('#')) && start < end {
+                Some((start, end))
+            } else {
+                None
+            }
+        }
+        _ => {
+            let start = val_idx;
+            let mut end = bytes.len();
+            for cursor in start..bytes.len() {
+                if bytes[cursor] == b'#'
+                    && cursor > start
+                    && matches!(bytes[cursor - 1], b' ' | b'\t')
+                {
+                    end = cursor;
+                    break;
+                }
+            }
+            while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+                end -= 1;
+            }
+            (start < end).then_some((start, end))
+        }
+    }
 }
 
 fn split_line_ending(line: &str) -> (&str, &str) {
@@ -652,5 +775,167 @@ mod tests {
         );
         let updated = fs::read_to_string(&env_file).unwrap();
         assert_eq!(updated, format!("OPENAI_API_KEY=keyring://akv/{account}\n"));
+    }
+
+    #[test]
+    fn move_to_keyring_rejects_conflicting_existing_keyring_entry() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let existing_secret = "sk-proj-ExistingProjectASecret1234";
+        let new_secret = "sk-proj-DifferentProjectBSecret567";
+        let service = "akv-test-conflict";
+        let account = "OPENAI_API_KEY";
+        crate::keyring_store::set_secret(service, account, existing_secret).unwrap();
+
+        let original = format!("OPENAI_API_KEY={new_secret}\n");
+        fs::write(&env_file, &original).unwrap();
+
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-conflict".to_owned(),
+            file_path: env_file.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(new_secret),
+            service: service.to_owned(),
+            account: account.to_owned(),
+        };
+
+        let error = apply_fix(&action).unwrap_err();
+        assert!(matches!(error, FixError::KeyringAccountConflict { .. }));
+        let message = error.to_string();
+        assert!(message.contains(service));
+        assert!(message.contains(account));
+        assert!(!message.contains(existing_secret));
+        assert!(!message.contains(new_secret));
+
+        assert_eq!(
+            crate::keyring_store::get_secret(service, account)
+                .unwrap()
+                .as_deref(),
+            Some(existing_secret)
+        );
+        assert_eq!(fs::read_to_string(&env_file).unwrap(), original);
+    }
+
+    #[test]
+    fn move_to_keyring_replaces_value_span_not_key_name() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let secret = "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"; // gitleaks:allow
+        let original = format!("TOKEN_{secret}={secret}\n");
+        fs::write(&env_file, &original).unwrap();
+
+        let service = "akv-test-span";
+        let account = "token-span";
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-span".to_owned(),
+            file_path: env_file.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(secret),
+            service: service.to_owned(),
+            account: account.to_owned(),
+        };
+
+        apply_fix(&action).unwrap();
+
+        assert_eq!(
+            crate::keyring_store::get_secret(service, account)
+                .unwrap()
+                .as_deref(),
+            Some(secret)
+        );
+        let updated = fs::read_to_string(&env_file).unwrap();
+        assert_eq!(
+            updated,
+            format!("TOKEN_{secret}=keyring://{service}/{account}\n")
+        );
+    }
+
+    #[test]
+    fn move_to_keyring_rejects_embedded_dotenv_values() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let embedded = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx";
+        let original = format!("DATABASE_URL=postgres://user:{embedded}@host/db\n");
+        fs::write(&env_file, &original).unwrap();
+
+        let service = "akv-test-embedded";
+        let account = "db-embedded";
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-embedded".to_owned(),
+            file_path: env_file.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(embedded),
+            service: service.to_owned(),
+            account: account.to_owned(),
+        };
+
+        let error = apply_fix(&action).unwrap_err();
+        assert!(matches!(error, FixError::Unsupported(_)));
+        assert_eq!(fs::read_to_string(&env_file).unwrap(), original);
+        assert_eq!(
+            crate::keyring_store::get_secret(service, account).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn move_to_keyring_rejects_escaped_dotenv_values() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let value = r"Ab9Kx3Qw8Lm2Tz6\nR5Vp8Yc"; // gitleaks:allow
+        let original = format!("CUSTOM_API_KEY=\"{value}\"\n");
+        fs::write(&env_file, &original).unwrap();
+
+        let service = "akv-test-escaped";
+        let account = "escaped-key";
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-escaped".to_owned(),
+            file_path: env_file.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(value),
+            service: service.to_owned(),
+            account: account.to_owned(),
+        };
+
+        let error = apply_fix(&action).unwrap_err();
+        assert!(matches!(error, FixError::Unsupported(_)));
+        assert_eq!(fs::read_to_string(&env_file).unwrap(), original);
+        assert_eq!(
+            crate::keyring_store::get_secret(service, account).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn move_to_keyring_rejects_private_key_headers() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let key_file = directory.path().join("id_ed25519");
+        let header = "-----BEGIN OPENSSH PRIVATE KEY-----"; // gitleaks:allow
+        let original = format!("{header}\nFAKEKEYDATA\n-----END OPENSSH PRIVATE KEY-----\n"); // gitleaks:allow
+        fs::write(&key_file, &original).unwrap();
+
+        let service = "akv-test-privkey";
+        let account = "id-ed25519";
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-privkey".to_owned(),
+            file_path: key_file.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(header),
+            service: service.to_owned(),
+            account: account.to_owned(),
+        };
+
+        let error = apply_fix(&action).unwrap_err();
+        assert!(matches!(error, FixError::Unsupported(_)));
+        assert_eq!(fs::read_to_string(&key_file).unwrap(), original);
+        assert_eq!(
+            crate::keyring_store::get_secret(service, account).unwrap(),
+            None
+        );
     }
 }

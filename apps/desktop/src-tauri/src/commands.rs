@@ -199,10 +199,19 @@ fn build_fix_action(finding: &Finding, kind: FixKind) -> Result<FixAction, Strin
             })
         }
         FixKind::MoveToKeyring => {
-            let account = finding
-                .key_name
-                .clone()
-                .unwrap_or_else(|| finding.id.chars().take(16).collect());
+            if finding.category == authkestra_vault_core::FindingCategory::PrivateKeyFile
+                || finding.rule_id == "private-key-header"
+            {
+                return Err(
+                    "moving private key files to the OS keyring is not supported; use .gitignore or Claude deny rules instead"
+                        .to_owned(),
+                );
+            }
+            let finding_suffix: String = finding.id.chars().take(8).collect();
+            let account = match &finding.key_name {
+                Some(key_name) if !key_name.is_empty() => format!("{key_name}-{finding_suffix}"),
+                _ => finding.id.chars().take(16).collect(),
+            };
             Ok(FixAction::MoveToKeyring {
                 finding_id: finding.id.clone(),
                 file_path: finding.file_path.clone(),
@@ -360,16 +369,45 @@ mod tests {
     }
 
     #[test]
-    fn resolves_move_to_keyring_with_akv_default_service() {
-        let action = build_fix_action(&finding("/repo/.env"), FixKind::MoveToKeyring).unwrap();
-        match action {
-            FixAction::MoveToKeyring {
-                service, account, ..
-            } => {
-                assert_eq!(service, "akv");
-                assert_eq!(account, "API_KEY");
+    fn resolves_move_to_keyring_with_akv_default_service_and_scoped_account() {
+        let mut finding_a = finding("/repo-a/.env");
+        finding_a.id = "aaaa111122223333".to_owned();
+        let mut finding_b = finding("/repo-b/.env");
+        finding_b.id = "bbbb444455556666".to_owned();
+
+        let action_a = build_fix_action(&finding_a, FixKind::MoveToKeyring).unwrap();
+        let action_b = build_fix_action(&finding_b, FixKind::MoveToKeyring).unwrap();
+
+        match (action_a, action_b) {
+            (
+                FixAction::MoveToKeyring {
+                    service: service_a,
+                    account: account_a,
+                    ..
+                },
+                FixAction::MoveToKeyring {
+                    service: service_b,
+                    account: account_b,
+                    ..
+                },
+            ) => {
+                assert_eq!(service_a, "akv");
+                assert_eq!(service_b, "akv");
+                assert_eq!(account_a, "API_KEY-aaaa1111");
+                assert_eq!(account_b, "API_KEY-bbbb4444");
+                assert_ne!(account_a, account_b);
             }
-            _ => panic!("expected a move_to_keyring action"),
+            _ => panic!("expected move_to_keyring actions"),
         }
+    }
+
+    #[test]
+    fn rejects_move_to_keyring_for_private_key_findings() {
+        let mut private_key = finding("/home/user/.ssh/id_ed25519");
+        private_key.category = FindingCategory::PrivateKeyFile;
+        private_key.rule_id = "private-key-header".to_owned();
+
+        let error = build_fix_action(&private_key, FixKind::MoveToKeyring).unwrap_err();
+        assert!(error.contains("private key"));
     }
 }

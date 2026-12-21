@@ -164,7 +164,7 @@ pub fn detect_line(line: &str, file_kind: FileKind) -> Vec<RuleMatch> {
 ///
 /// Returns the key name and raw value for internal rule/fix processing. The
 /// raw value must not leave the caller's transient scope.
-fn parse_generic_assignment(line: &str) -> Option<(String, String)> {
+fn parse_generic_assignment(line: &str) -> Option<(String, String, usize, usize)> {
     static ASSIGNMENT: OnceLock<Regex> = OnceLock::new();
     let assignment = ASSIGNMENT.get_or_init(|| {
         Regex::new(
@@ -183,19 +183,23 @@ fn parse_generic_assignment(line: &str) -> Option<(String, String)> {
         return None;
     }
 
-    let value = captures
+    let value_match = captures
         .get(2)
         .or_else(|| captures.get(3))
-        .or_else(|| captures.get(4))?
-        .as_str()
-        .trim()
-        .trim_matches(['"', '\'']);
+        .or_else(|| captures.get(4))?;
+    let raw_slice = value_match.as_str();
+    let leading_ws = raw_slice.len() - raw_slice.trim_start().len();
+    let trimmed_ws = raw_slice.trim();
+    let leading_q = trimmed_ws.len() - trimmed_ws.trim_start_matches(['"', '\'']).len();
+    let value = trimmed_ws.trim_matches(['"', '\'']);
+    let start = value_match.start() + leading_ws + leading_q;
+    let end = start + value.len();
 
     if value.len() < 16 || is_placeholder(value) || shannon_entropy(value) < 3.5 {
         return None;
     }
 
-    Some((key.to_owned(), value.to_owned()))
+    Some((key.to_owned(), value.to_owned(), start, end))
 }
 
 /// Generic `KEY=VALUE` / `"KEY": "VALUE"` detection for env and agent configs.
@@ -206,7 +210,7 @@ fn detect_generic_assignment(line: &str, file_kind: FileKind) -> Option<RuleMatc
         FileKind::AgentConfig => (FindingCategory::AgentConfigToken, Severity::Medium),
         FileKind::Generic => return None,
     };
-    let (key, value) = parse_generic_assignment(line)?;
+    let (key, value, _, _) = parse_generic_assignment(line)?;
 
     Some(RuleMatch {
         rule_id: "generic-env-secret",
@@ -218,27 +222,59 @@ fn detect_generic_assignment(line: &str, file_kind: FileKind) -> Option<RuleMatc
     })
 }
 
-/// Transiently extract raw secret candidates from a line for fixes.
+pub(crate) struct SecretCandidate {
+    pub value: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Returns `true` when `fingerprint` matches a private-key BEGIN header on
+/// `line`.
+///
+/// Private keys span multiple lines; migrating only the header line would leave
+/// the key body on disk while reporting success.
+pub(crate) fn is_private_key_header_match(line: &str, fingerprint: &str) -> bool {
+    compiled_rules()
+        .iter()
+        .filter(|rule| rule.rule_id == "private-key-header")
+        .flat_map(|rule| rule.regex.find_iter(line))
+        .map(|found| found.as_str())
+        .filter(|raw| !is_placeholder(raw))
+        .any(|raw| fingerprint_secret(raw) == fingerprint)
+}
+
+/// Transiently extract raw secret candidates and their source spans from a line
+/// for fixes.
 ///
 /// This is crate-internal and exists only so `apply_fix` can verify a
 /// finding fingerprint before moving the exact matched value into the OS
 /// keyring. Callers must never persist, log, or include the returned values in
 /// error messages.
-pub(crate) fn extract_secret_candidates(line: &str, file_kind: Option<FileKind>) -> Vec<String> {
+pub(crate) fn extract_secret_candidates(
+    line: &str,
+    file_kind: Option<FileKind>,
+) -> Vec<SecretCandidate> {
     let mut candidates = Vec::new();
     for rule in compiled_rules() {
+        if rule.rule_id == "private-key-header" {
+            continue;
+        }
         for found in rule.regex.find_iter(line) {
             let raw = found.as_str();
             if !is_placeholder(raw) {
-                candidates.push(raw.to_owned());
+                candidates.push(SecretCandidate {
+                    value: raw.to_owned(),
+                    start: found.start(),
+                    end: found.end(),
+                });
             }
         }
     }
     if let Some(file_kind) = file_kind
         && !matches!(file_kind, FileKind::Generic)
-        && let Some((_, value)) = parse_generic_assignment(line)
+        && let Some((_, value, start, end)) = parse_generic_assignment(line)
     {
-        candidates.push(value);
+        candidates.push(SecretCandidate { value, start, end });
     }
     candidates
 }
