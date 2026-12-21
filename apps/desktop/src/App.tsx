@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState, type KeyboardEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Finding, ScanEvent } from "./types";
 import ScopeSelector from "./components/ScopeSelector";
@@ -8,6 +8,11 @@ import VaultManager from "./components/VaultManager";
 import { errorMessage } from "./lib/utils";
 
 type AppView = "scanner" | "vault";
+
+const APP_TABS: ReadonlyArray<{ id: AppView; label: string }> = [
+  { id: "scanner", label: "Scanner" },
+  { id: "vault", label: "Vault" },
+];
 
 /**
  * akv dashboard.
@@ -82,6 +87,34 @@ export default function App() {
     }
   }, []);
 
+  const tabRefs = useRef<Record<AppView, HTMLButtonElement | null>>({
+    scanner: null,
+    vault: null,
+  });
+
+  const handleTabKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+      let nextIndex: number | null = null;
+      if (event.key === "ArrowRight") {
+        nextIndex = (currentIndex + 1) % APP_TABS.length;
+      } else if (event.key === "ArrowLeft") {
+        nextIndex = (currentIndex - 1 + APP_TABS.length) % APP_TABS.length;
+      } else if (event.key === "Home") {
+        nextIndex = 0;
+      } else if (event.key === "End") {
+        nextIndex = APP_TABS.length - 1;
+      }
+      if (nextIndex === null) {
+        return;
+      }
+      event.preventDefault();
+      const target = APP_TABS[nextIndex];
+      handleViewChange(target.id);
+      tabRefs.current[target.id]?.focus();
+    },
+    [handleViewChange],
+  );
+
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100">
       <header className="sticky top-0 z-10 border-b border-neutral-800 bg-neutral-950/90 backdrop-blur">
@@ -105,20 +138,22 @@ export default function App() {
             aria-label="Workspace view"
             className="inline-flex items-center rounded-xl border border-neutral-800 bg-neutral-900 p-1"
           >
-            {(
-              [
-                { id: "scanner", label: "Scanner" },
-                { id: "vault", label: "Vault" },
-              ] as const
-            ).map((tab) => {
+            {APP_TABS.map((tab, index) => {
               const active = activeView === tab.id;
               return (
                 <button
                   key={tab.id}
+                  ref={(node) => {
+                    tabRefs.current[tab.id] = node;
+                  }}
+                  id={`tab-${tab.id}`}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-controls={`panel-${tab.id}`}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => handleViewChange(tab.id)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
                   className={[
                     "rounded-lg px-3 py-1 text-xs font-medium transition-colors",
                     active
@@ -141,43 +176,54 @@ export default function App() {
       </header>
 
       <main className="mx-auto w-full max-w-5xl space-y-4 px-5 py-5">
-        {activeView === "scanner" ? (
-          <>
-            <ScopeSelector isScanning={isScanning} onScan={handleScan} />
+        <div
+          id="panel-scanner"
+          role="tabpanel"
+          aria-labelledby="tab-scanner"
+          hidden={activeView !== "scanner"}
+          className="space-y-4"
+        >
+          <ScopeSelector isScanning={isScanning} onScan={handleScan} />
 
-            {error && (
-              <div
-                role="alert"
-                className="flex items-start justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+          {error && (
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+            >
+              <p className="break-words">
+                <span className="font-semibold">Scan failed.</span> {error}
+              </p>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                className="shrink-0 rounded px-2 py-0.5 text-red-200 transition-colors hover:bg-red-500/20"
               >
-                <p className="break-words">
-                  <span className="font-semibold">Scan failed.</span> {error}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setError(null)}
-                  className="shrink-0 rounded px-2 py-0.5 text-red-200 transition-colors hover:bg-red-500/20"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
+                Dismiss
+              </button>
+            </div>
+          )}
 
-            <FindingsList
-              findings={findings}
-              isScanning={isScanning}
-              onFix={handleFix}
-              onSnoozed={handleSnoozed}
-            />
+          <FindingsList
+            findings={findings}
+            isScanning={isScanning}
+            onFix={handleFix}
+            onSnoozed={handleSnoozed}
+          />
 
-            <p className="pb-2 text-center text-[11px] text-neutral-600">
-              akv keeps secrets on this machine. Findings store only masked
-              previews and SHA-256 fingerprints.
-            </p>
-          </>
-        ) : (
-          <VaultManager />
-        )}
+          <p className="pb-2 text-center text-[11px] text-neutral-600">
+            akv keeps secrets on this machine. Findings store only masked
+            previews and SHA-256 fingerprints.
+          </p>
+        </div>
+
+        <div
+          id="panel-vault"
+          role="tabpanel"
+          aria-labelledby="tab-vault"
+          hidden={activeView !== "vault"}
+        >
+          {activeView === "vault" && <VaultManager />}
+        </div>
       </main>
 
       <FixDrawer
