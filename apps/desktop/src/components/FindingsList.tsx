@@ -78,7 +78,7 @@ export default function FindingsList({
 
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-[#0e0f12]">
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[#22252d] px-3">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[#22252d] px-2.5 py-1.5">
         <div
           role="group"
           aria-label="Filter findings by severity"
@@ -94,7 +94,7 @@ export default function FindingsList({
                 aria-pressed={active}
                 onClick={() => onSeverityFilterChange(option.value)}
                 className={[
-                  "inline-flex h-6 items-center gap-1 rounded px-2 text-[11.5px] font-medium transition-colors",
+                  "inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium transition-colors",
                   active
                     ? "bg-[#232834] text-[#f3f4f6] shadow-xs"
                     : "text-[#8b92a1] hover:text-[#d1d5db]",
@@ -123,53 +123,55 @@ export default function FindingsList({
           </button>
         )}
 
-        <div className="relative ml-auto min-w-[130px] max-w-[260px] flex-1">
-          <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[#5c6373]">
-            <SearchIcon />
-          </span>
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(event) => onSearchQueryChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                if (searchQuery.length > 0) {
-                  onSearchQueryChange("");
-                } else {
-                  searchInputRef.current?.blur();
+        <div className="flex min-w-[190px] flex-1 items-center justify-end gap-1.5">
+          <div className="relative min-w-[120px] flex-1 sm:max-w-[260px]">
+            <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[#5c6373]">
+              <SearchIcon />
+            </span>
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(event) => onSearchQueryChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  if (searchQuery.length > 0) {
+                    onSearchQueryChange("");
+                  } else {
+                    searchInputRef.current?.blur();
+                  }
                 }
-              }
-            }}
-            placeholder="Filter findings..."
-            aria-label="Filter findings"
-            spellCheck={false}
-            autoComplete="off"
-            className="h-7 w-full select-text rounded-md border border-[#242833] bg-[#14161a] pl-7 pr-6 text-[12px] text-[#eceef2] placeholder:text-[#5c6373] focus:border-emerald-500/50 focus:outline-none"
-          />
-          {searchQuery.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onSearchQueryChange("")}
-              aria-label="Clear search"
-              className="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-[#666d7d] hover:bg-white/[0.08] hover:text-[#eceef2]"
-            >
-              <ClearIcon />
-            </button>
-          )}
-        </div>
+              }}
+              placeholder="Filter findings..."
+              aria-label="Filter findings"
+              spellCheck={false}
+              autoComplete="off"
+              className="h-7 w-full select-text rounded-md border border-[#242833] bg-[#14161a] pl-7 pr-6 text-[12px] text-[#eceef2] placeholder:text-[#5c6373] focus:border-emerald-500/50 focus:outline-none"
+            />
+            {searchQuery.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onSearchQueryChange("")}
+                aria-label="Clear search"
+                className="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-[#666d7d] hover:bg-white/[0.08] hover:text-[#eceef2]"
+              >
+                <ClearIcon />
+              </button>
+            )}
+          </div>
 
-        <button
-          type="button"
-          disabled={!canScan}
-          onClick={onScan}
-          title="Run scan (Ctrl+R / ⌘R)"
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[#2a2f3d] bg-[#14161a] px-2.5 text-[12px] font-medium text-[#eceef2] transition-colors hover:border-emerald-500/50 hover:bg-[#1a1f28] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {isScanning ? <SpinnerIcon /> : <PlayIcon />}
-          <span>{isScanning ? "Scanning…" : "Scan"}</span>
-        </button>
+          <button
+            type="button"
+            disabled={!canScan}
+            onClick={onScan}
+            title="Run scan (Ctrl+R / ⌘R)"
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[#2a2f3d] bg-[#14161a] px-2.5 text-[12px] font-medium text-[#eceef2] transition-colors hover:border-emerald-500/50 hover:bg-[#1a1f28] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isScanning ? <SpinnerIcon /> : <PlayIcon />}
+            <span>{isScanning ? "Scanning…" : "Scan"}</span>
+          </button>
+        </div>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -195,7 +197,8 @@ export default function FindingsList({
             className="divide-y divide-[#1e2129]"
           >
             {filteredFindings.map((finding) => {
-              const isSelected = finding.id === selectedFindingId;
+              const isSelected =
+                selectedFindingId !== null && finding.id === selectedFindingId;
               const title = finding.key_name ?? fileName(finding.file_path);
               const relativePath = relativeFindingPath(
                 finding.file_path,
