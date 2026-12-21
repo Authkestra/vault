@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type KeyboardEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { Finding, ScanEvent } from "./types";
+import type { Finding, PendingVaultMeta, ScanEvent } from "./types";
 import ScopeSelector from "./components/ScopeSelector";
 import FindingsList from "./components/FindingsList";
 import FixDrawer from "./components/FixDrawer";
@@ -8,6 +8,15 @@ import VaultManager from "./components/VaultManager";
 import { errorMessage } from "./lib/utils";
 
 type AppView = "scanner" | "vault";
+
+export interface PendingMetadataRecovery {
+  meta: PendingVaultMeta;
+  warning: string;
+}
+
+export function pendingMetaKey(meta: PendingVaultMeta): string {
+  return `${meta.service}\0${meta.account}`;
+}
 
 const APP_TABS: ReadonlyArray<{ id: AppView; label: string }> = [
   { id: "scanner", label: "Scanner" },
@@ -28,6 +37,14 @@ export default function App() {
   const [scanTotal, setScanTotal] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
+  const [pendingMetadata, setPendingMetadata] = useState<
+    PendingMetadataRecovery[]
+  >([]);
+  const [retryingMetaKeys, setRetryingMetaKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const retryingMetaKeysRef = useRef<Set<string>>(new Set());
+  const [vaultRefreshToken, setVaultRefreshToken] = useState(0);
 
   const handleScan = useCallback(async (roots: string[]) => {
     setFindings([]);
@@ -78,6 +95,47 @@ export default function App() {
 
   const handleCloseDrawer = useCallback(() => {
     setSelectedFinding(null);
+  }, []);
+
+  const handlePendingVaultMeta = useCallback(
+    (meta: PendingVaultMeta, warning: string) => {
+      const key = pendingMetaKey(meta);
+      setPendingMetadata((current) => [
+        ...current.filter((item) => pendingMetaKey(item.meta) !== key),
+        { meta, warning },
+      ]);
+    },
+    [],
+  );
+
+  const handleRetryVaultMeta = useCallback(async (meta: PendingVaultMeta) => {
+    const key = pendingMetaKey(meta);
+    if (retryingMetaKeysRef.current.has(key)) {
+      return;
+    }
+    retryingMetaKeysRef.current.add(key);
+    setRetryingMetaKeys((current) => new Set(current).add(key));
+    try {
+      await invoke("record_vault_secret_meta", { meta });
+      setPendingMetadata((current) =>
+        current.filter((item) => pendingMetaKey(item.meta) !== key),
+      );
+      setVaultRefreshToken((current) => current + 1);
+    } catch (cause) {
+      const warning = `Secret is stored in keyring://${meta.service}/${meta.account}, but Vault metadata could not be saved: ${errorMessage(cause)}`;
+      setPendingMetadata((current) =>
+        current.map((item) =>
+          pendingMetaKey(item.meta) === key ? { meta, warning } : item,
+        ),
+      );
+    } finally {
+      retryingMetaKeysRef.current.delete(key);
+      setRetryingMetaKeys((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }
   }, []);
 
   const handleViewChange = useCallback((view: AppView) => {
@@ -176,6 +234,44 @@ export default function App() {
       </header>
 
       <main className="mx-auto w-full max-w-5xl space-y-4 px-5 py-5">
+        {pendingMetadata.length > 0 && (
+          <div
+            role="alert"
+            className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+          >
+            <p className="font-semibold">
+              Vault metadata needs retry ({pendingMetadata.length})
+            </p>
+            <div className="space-y-2">
+              {pendingMetadata.map((item) => {
+                const key = pendingMetaKey(item.meta);
+                const retrying = retryingMetaKeys.has(key);
+                return (
+                  <div
+                    key={key}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-neutral-950/40 px-3 py-2"
+                  >
+                    <p className="min-w-0 flex-1 break-words text-amber-100/90">
+                      <code className="mr-1.5 font-mono text-amber-200">
+                        keyring://{item.meta.service}/{item.meta.account}
+                      </code>
+                      {item.warning}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryVaultMeta(item.meta)}
+                      disabled={retrying}
+                      className="shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {retrying ? "Retrying…" : "Retry saving metadata"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div
           id="panel-scanner"
           role="tabpanel"
@@ -222,7 +318,9 @@ export default function App() {
           aria-labelledby="tab-vault"
           hidden={activeView !== "vault"}
         >
-          {activeView === "vault" && <VaultManager />}
+          {activeView === "vault" && (
+            <VaultManager refreshToken={vaultRefreshToken} />
+          )}
         </div>
       </main>
 
@@ -231,6 +329,10 @@ export default function App() {
         finding={selectedFinding}
         onClose={handleCloseDrawer}
         onResolved={handleResolved}
+        onPendingVaultMeta={handlePendingVaultMeta}
+        pendingMetadata={pendingMetadata}
+        retryingMetaKeys={retryingMetaKeys}
+        onRetryVaultMeta={handleRetryVaultMeta}
       />
     </div>
   );

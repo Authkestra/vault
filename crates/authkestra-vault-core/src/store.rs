@@ -161,27 +161,50 @@ impl FindingStore {
         Ok(())
     }
 
+    /// Insert or update non-sensitive metadata for a secret in the OS keyring
+    /// and return the persisted row atomically.
+    ///
+    /// When `meta.updated_at` is empty or whitespace-only, SQLite assigns the
+    /// current UTC ISO-8601 timestamp. Raw secret values are never stored here.
+    pub fn upsert_secret_meta_returning(
+        &self,
+        meta: &VaultSecretMeta,
+    ) -> Result<VaultSecretMeta, StoreError> {
+        self.connection
+            .query_row(
+                "INSERT INTO vault_secrets (service, account, description, source_file, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, COALESCE(NULLIF(?5, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
+                 ON CONFLICT(service, account) DO UPDATE SET
+                     description = excluded.description,
+                     source_file = excluded.source_file,
+                     updated_at = excluded.updated_at
+                 RETURNING service, account, description, source_file, updated_at",
+                params![
+                    meta.service,
+                    meta.account,
+                    meta.description,
+                    meta.source_file,
+                    meta.updated_at.trim(),
+                ],
+                |row| {
+                    Ok(VaultSecretMeta {
+                        service: row.get(0)?,
+                        account: row.get(1)?,
+                        description: row.get(2)?,
+                        source_file: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(StoreError::from)
+    }
+
     /// Insert or update non-sensitive metadata for a secret in the OS keyring.
     ///
     /// When `meta.updated_at` is empty or whitespace-only, SQLite assigns the
     /// current UTC ISO-8601 timestamp. Raw secret values are never stored here.
     pub fn upsert_secret_meta(&self, meta: &VaultSecretMeta) -> Result<(), StoreError> {
-        self.connection.execute(
-            "INSERT INTO vault_secrets (service, account, description, source_file, updated_at)
-             VALUES (?1, ?2, ?3, ?4, COALESCE(NULLIF(?5, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
-             ON CONFLICT(service, account) DO UPDATE SET
-                 description = excluded.description,
-                 source_file = excluded.source_file,
-                 updated_at = excluded.updated_at",
-            params![
-                meta.service,
-                meta.account,
-                meta.description,
-                meta.source_file,
-                meta.updated_at.trim(),
-            ],
-        )?;
-        Ok(())
+        self.upsert_secret_meta_returning(meta).map(|_| ())
     }
 
     /// Fetch metadata for a single OS keyring entry if it exists.
@@ -500,6 +523,38 @@ mod tests {
         // Deleting a missing entry is idempotent.
         reopened.delete_secret_meta("akv", "NON_EXISTENT").unwrap();
         assert_eq!(reopened.list_secrets_meta().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upsert_secret_meta_returning_returns_persisted_row() {
+        let store = FindingStore::in_memory().unwrap();
+        let inserted = store
+            .upsert_secret_meta_returning(&VaultSecretMeta {
+                service: "akv".to_owned(),
+                account: "RETURNING_KEY".to_owned(),
+                description: Some("initial".to_owned()),
+                source_file: Some("/repo/.env".to_owned()),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        assert_eq!(inserted.service, "akv");
+        assert_eq!(inserted.account, "RETURNING_KEY");
+        assert_eq!(inserted.description.as_deref(), Some("initial"));
+        assert_eq!(inserted.source_file.as_deref(), Some("/repo/.env"));
+        assert!(!inserted.updated_at.is_empty());
+
+        let updated = store
+            .upsert_secret_meta_returning(&VaultSecretMeta {
+                service: "akv".to_owned(),
+                account: "RETURNING_KEY".to_owned(),
+                description: Some("rotated".to_owned()),
+                source_file: Some("/repo/.env.local".to_owned()),
+                updated_at: "2099-03-01T00:00:00Z".to_owned(),
+            })
+            .unwrap();
+        assert_eq!(updated.description.as_deref(), Some("rotated"));
+        assert_eq!(updated.source_file.as_deref(), Some("/repo/.env.local"));
+        assert_eq!(updated.updated_at, "2099-03-01T00:00:00Z");
     }
 
     #[test]
