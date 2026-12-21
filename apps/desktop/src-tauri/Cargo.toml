@@ -20,4 +20,5 @@ serde_json.workspace = true
 tauri = { version = "2", features = [] }
 
 [dev-dependencies]
+authkestra-vault-core = { path = "../../../crates/authkestra-vault-core", features = ["mock-keyring"] }
 tempfile.workspace = true

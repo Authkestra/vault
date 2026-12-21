@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
-use crate::models::Finding;
+use crate::models::{Finding, VaultSecretMeta};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -96,6 +96,16 @@ impl FindingStore {
                  );",
             )?;
         }
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS vault_secrets (
+                 service TEXT NOT NULL,
+                 account TEXT NOT NULL,
+                 description TEXT,
+                 source_file TEXT,
+                 updated_at TEXT NOT NULL,
+                 PRIMARY KEY (service, account)
+             );",
+        )?;
         Ok(Self { connection })
     }
 
@@ -148,6 +158,108 @@ impl FindingStore {
             finding.snoozed =
                 snoozed_keys.contains(&(finding.fingerprint.clone(), finding.file_path.clone()));
         }
+        Ok(())
+    }
+
+    /// Insert or update non-sensitive metadata for a secret in the OS keyring
+    /// and return the persisted row atomically.
+    ///
+    /// When `meta.updated_at` is empty or whitespace-only, SQLite assigns the
+    /// current UTC ISO-8601 timestamp. Raw secret values are never stored here.
+    pub fn upsert_secret_meta_returning(
+        &self,
+        meta: &VaultSecretMeta,
+    ) -> Result<VaultSecretMeta, StoreError> {
+        self.connection
+            .query_row(
+                "INSERT INTO vault_secrets (service, account, description, source_file, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, COALESCE(NULLIF(?5, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
+                 ON CONFLICT(service, account) DO UPDATE SET
+                     description = excluded.description,
+                     source_file = excluded.source_file,
+                     updated_at = excluded.updated_at
+                 RETURNING service, account, description, source_file, updated_at",
+                params![
+                    meta.service,
+                    meta.account,
+                    meta.description,
+                    meta.source_file,
+                    meta.updated_at.trim(),
+                ],
+                |row| {
+                    Ok(VaultSecretMeta {
+                        service: row.get(0)?,
+                        account: row.get(1)?,
+                        description: row.get(2)?,
+                        source_file: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(StoreError::from)
+    }
+
+    /// Insert or update non-sensitive metadata for a secret in the OS keyring.
+    ///
+    /// When `meta.updated_at` is empty or whitespace-only, SQLite assigns the
+    /// current UTC ISO-8601 timestamp. Raw secret values are never stored here.
+    pub fn upsert_secret_meta(&self, meta: &VaultSecretMeta) -> Result<(), StoreError> {
+        self.upsert_secret_meta_returning(meta).map(|_| ())
+    }
+
+    /// Fetch metadata for a single OS keyring entry if it exists.
+    pub fn get_secret_meta(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<Option<VaultSecretMeta>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT service, account, description, source_file, updated_at
+                 FROM vault_secrets
+                 WHERE service = ?1 AND account = ?2",
+                params![service, account],
+                |row| {
+                    Ok(VaultSecretMeta {
+                        service: row.get(0)?,
+                        account: row.get(1)?,
+                        description: row.get(2)?,
+                        source_file: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StoreError::from)
+    }
+
+    /// List all OS keyring metadata entries ordered by most recently updated.
+    pub fn list_secrets_meta(&self) -> Result<Vec<VaultSecretMeta>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT service, account, description, source_file, updated_at
+             FROM vault_secrets
+             ORDER BY updated_at DESC, service ASC, account ASC",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(VaultSecretMeta {
+                    service: row.get(0)?,
+                    account: row.get(1)?,
+                    description: row.get(2)?,
+                    source_file: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Delete metadata for an OS keyring entry. Missing entries are ignored.
+    pub fn delete_secret_meta(&self, service: &str, account: &str) -> Result<(), StoreError> {
+        self.connection.execute(
+            "DELETE FROM vault_secrets WHERE service = ?1 AND account = ?2",
+            params![service, account],
+        )?;
         Ok(())
     }
 }
@@ -330,5 +442,149 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored, (finding.fingerprint, finding.file_path, true));
+    }
+
+    #[test]
+    fn vault_secrets_crud_persists_lists_updates_and_deletes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vault.db");
+        let store = FindingStore::open(&path).unwrap();
+
+        assert!(store.list_secrets_meta().unwrap().is_empty());
+        assert!(
+            store
+                .get_secret_meta("akv", "OPENAI_API_KEY")
+                .unwrap()
+                .is_none()
+        );
+
+        let first = VaultSecretMeta {
+            service: "akv".to_owned(),
+            account: "OPENAI_API_KEY".to_owned(),
+            description: Some("Local dev key".to_owned()),
+            source_file: Some("/repo/.env".to_owned()),
+            updated_at: String::new(),
+        };
+        store.upsert_secret_meta(&first).unwrap();
+
+        let stored_first = store
+            .get_secret_meta("akv", "OPENAI_API_KEY")
+            .unwrap()
+            .expect("inserted metadata should exist");
+        assert_eq!(stored_first.service, "akv");
+        assert_eq!(stored_first.account, "OPENAI_API_KEY");
+        assert_eq!(stored_first.description.as_deref(), Some("Local dev key"));
+        assert_eq!(stored_first.source_file.as_deref(), Some("/repo/.env"));
+        assert!(!stored_first.updated_at.is_empty());
+
+        let second = VaultSecretMeta {
+            service: "custom".to_owned(),
+            account: "STRIPE_KEY".to_owned(),
+            description: None,
+            source_file: None,
+            updated_at: "2099-01-01T00:00:00Z".to_owned(),
+        };
+        store.upsert_secret_meta(&second).unwrap();
+
+        let listed = store.list_secrets_meta().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].account, "STRIPE_KEY");
+        assert_eq!(listed[1].account, "OPENAI_API_KEY");
+
+        let updated_first = VaultSecretMeta {
+            description: Some("Rotated key".to_owned()),
+            source_file: Some("/repo/.env.local".to_owned()),
+            updated_at: "2099-02-01T00:00:00Z".to_owned(),
+            ..first
+        };
+        store.upsert_secret_meta(&updated_first).unwrap();
+
+        drop(store);
+        let reopened = FindingStore::open(&path).unwrap();
+        let reloaded = reopened
+            .get_secret_meta("akv", "OPENAI_API_KEY")
+            .unwrap()
+            .expect("updated metadata should persist after reopen");
+        assert_eq!(reloaded, updated_first);
+
+        let listed_after_reopen = reopened.list_secrets_meta().unwrap();
+        assert_eq!(listed_after_reopen.len(), 2);
+        assert_eq!(listed_after_reopen[0].account, "OPENAI_API_KEY");
+
+        reopened
+            .delete_secret_meta("akv", "OPENAI_API_KEY")
+            .unwrap();
+        assert!(
+            reopened
+                .get_secret_meta("akv", "OPENAI_API_KEY")
+                .unwrap()
+                .is_none()
+        );
+        // Deleting a missing entry is idempotent.
+        reopened.delete_secret_meta("akv", "NON_EXISTENT").unwrap();
+        assert_eq!(reopened.list_secrets_meta().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upsert_secret_meta_returning_returns_persisted_row() {
+        let store = FindingStore::in_memory().unwrap();
+        let inserted = store
+            .upsert_secret_meta_returning(&VaultSecretMeta {
+                service: "akv".to_owned(),
+                account: "RETURNING_KEY".to_owned(),
+                description: Some("initial".to_owned()),
+                source_file: Some("/repo/.env".to_owned()),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        assert_eq!(inserted.service, "akv");
+        assert_eq!(inserted.account, "RETURNING_KEY");
+        assert_eq!(inserted.description.as_deref(), Some("initial"));
+        assert_eq!(inserted.source_file.as_deref(), Some("/repo/.env"));
+        assert!(!inserted.updated_at.is_empty());
+
+        let updated = store
+            .upsert_secret_meta_returning(&VaultSecretMeta {
+                service: "akv".to_owned(),
+                account: "RETURNING_KEY".to_owned(),
+                description: Some("rotated".to_owned()),
+                source_file: Some("/repo/.env.local".to_owned()),
+                updated_at: "2099-03-01T00:00:00Z".to_owned(),
+            })
+            .unwrap();
+        assert_eq!(updated.description.as_deref(), Some("rotated"));
+        assert_eq!(updated.source_file.as_deref(), Some("/repo/.env.local"));
+        assert_eq!(updated.updated_at, "2099-03-01T00:00:00Z");
+    }
+
+    #[test]
+    fn vault_secrets_schema_contains_no_raw_secret_column() {
+        let store = FindingStore::in_memory().unwrap();
+        let mut statement = store
+            .connection
+            .prepare("PRAGMA table_info(vault_secrets)")
+            .unwrap();
+        let columns = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            columns,
+            [
+                "service",
+                "account",
+                "description",
+                "source_file",
+                "updated_at"
+            ]
+        );
+        for column in &columns {
+            let lower = column.to_lowercase();
+            assert!(!lower.contains("secret"));
+            assert!(!lower.contains("value"));
+            assert!(!lower.contains("password"));
+            assert!(!lower.contains("token"));
+        }
     }
 }

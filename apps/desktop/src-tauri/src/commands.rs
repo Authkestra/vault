@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use authkestra_vault_core::scanner::scan_directories;
-use authkestra_vault_core::{Finding, FindingStore, FixAction, FixPreview, ScanConfig};
+use authkestra_vault_core::{
+    Finding, FindingStore, FixAction, FixPreview, ScanConfig, VaultSecretMeta,
+};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
@@ -44,6 +46,23 @@ pub enum FixKind {
 pub struct FixRequest {
     pub finding_id: String,
     pub kind: FixKind,
+}
+
+/// Metadata for a migrated keyring entry that could not yet be recorded in SQLite.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PendingVaultMeta {
+    pub service: String,
+    pub account: String,
+    pub source_file: String,
+}
+
+/// Result returned by [`apply_fix`].
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ApplyFixResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_vault_meta: Option<PendingVaultMeta>,
 }
 
 /// Return the default scan roots that exist on disk.
@@ -141,11 +160,252 @@ pub fn preview_fix(
 }
 
 /// Apply a fix, creating a `.bak` backup and writing atomically.
+///
+/// When a `MoveToKeyring` fix succeeds, its non-sensitive metadata is recorded
+/// in the local SQLite store so the migrated entry appears in the Vault tab.
+/// If metadata persistence fails after the fix succeeds, the completed fix is
+/// still returned as `Ok` with a warning and retryable metadata payload.
 #[tauri::command]
-pub fn apply_fix(request: FixRequest, state: tauri::State<'_, AppState>) -> Result<(), String> {
+pub fn apply_fix(
+    request: FixRequest,
+    state: tauri::State<'_, AppState>,
+) -> Result<ApplyFixResult, String> {
     let finding = stored_finding(&state, &request.finding_id)?;
     let action = build_fix_action(&finding, request.kind)?;
-    authkestra_vault_core::fixes::apply_fix(&action).map_err(|error| error.to_string())
+    apply_fix_with(
+        &action,
+        |fix_action| {
+            authkestra_vault_core::fixes::apply_fix(fix_action).map_err(|error| error.to_string())
+        },
+        |service, account, file_path| {
+            let store = FindingStore::open_default().map_err(|error| error.to_string())?;
+            record_migrated_secret_meta(&store, service, account, file_path).map(|_| ())
+        },
+    )
+}
+
+fn apply_fix_with<F, R>(
+    action: &FixAction,
+    run_fix: F,
+    record_meta: R,
+) -> Result<ApplyFixResult, String>
+where
+    F: FnOnce(&FixAction) -> Result<(), String>,
+    R: FnOnce(&str, &str, &str) -> Result<(), String>,
+{
+    run_fix(action)?;
+    if let FixAction::MoveToKeyring {
+        file_path,
+        service,
+        account,
+        ..
+    } = action
+    {
+        let resolved_service = {
+            let trimmed = service.trim();
+            if trimmed.is_empty() {
+                authkestra_vault_core::DEFAULT_KEYRING_SERVICE
+            } else {
+                trimmed
+            }
+        };
+        if let Err(error) = record_meta(resolved_service, account, file_path) {
+            return Ok(ApplyFixResult {
+                warning: Some(format!(
+                    "Secret moved to keyring://{resolved_service}/{account}, but Vault metadata could not be saved: {error}"
+                )),
+                pending_vault_meta: Some(PendingVaultMeta {
+                    service: resolved_service.to_owned(),
+                    account: account.clone(),
+                    source_file: file_path.clone(),
+                }),
+            });
+        }
+    }
+    Ok(ApplyFixResult::default())
+}
+
+/// Retry recording metadata for an already-completed keyring migration.
+#[tauri::command]
+pub fn record_vault_secret_meta(meta: PendingVaultMeta) -> Result<VaultSecretMeta, String> {
+    let service = validate_keyring_identifier("service", &meta.service)?;
+    let account = validate_keyring_identifier("account", &meta.account)?;
+    let store = FindingStore::open_default().map_err(|error| error.to_string())?;
+    record_migrated_secret_meta(&store, &service, &account, &meta.source_file)
+}
+
+/// List non-sensitive metadata for all secrets managed in the Vault.
+#[tauri::command]
+pub fn list_vault_secrets() -> Result<Vec<VaultSecretMeta>, String> {
+    let store = FindingStore::open_default().map_err(|error| error.to_string())?;
+    store.list_secrets_meta().map_err(|error| error.to_string())
+}
+
+/// Add or rotate a secret in the OS keyring and persist its metadata only.
+#[tauri::command]
+pub fn upsert_vault_secret(
+    service: String,
+    account: String,
+    secret: String,
+    description: Option<String>,
+) -> Result<VaultSecretMeta, String> {
+    let store = FindingStore::open_default().map_err(|error| error.to_string())?;
+    upsert_vault_secret_in_store(&store, service, account, secret, description)
+}
+
+/// Delete a secret from the OS keyring and remove its metadata row.
+#[tauri::command]
+pub fn delete_vault_secret(service: String, account: String) -> Result<(), String> {
+    let store = FindingStore::open_default().map_err(|error| error.to_string())?;
+    delete_vault_secret_in_store(&store, service, account)
+}
+
+fn validate_keyring_identifier(field: &str, raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err(format!("{field} cannot be empty"));
+    }
+    if value.chars().any(char::is_whitespace) {
+        return Err(format!("{field} cannot contain whitespace"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("{field} contains invalid control characters"));
+    }
+    if value == "." || value.contains("..") || value.contains('/') || value.contains('\\') {
+        return Err(format!(
+            "{field} cannot contain path traversal or slash characters"
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+fn upsert_vault_secret_in_store(
+    store: &FindingStore,
+    service: String,
+    account: String,
+    secret: String,
+    description: Option<String>,
+) -> Result<VaultSecretMeta, String> {
+    upsert_vault_secret_with(store, service, account, secret, description, |meta| {
+        store
+            .upsert_secret_meta_returning(meta)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn upsert_vault_secret_with<F>(
+    store: &FindingStore,
+    service: String,
+    account: String,
+    secret: String,
+    description: Option<String>,
+    persist_meta: F,
+) -> Result<VaultSecretMeta, String>
+where
+    F: FnOnce(&VaultSecretMeta) -> Result<VaultSecretMeta, String>,
+{
+    let service = validate_keyring_identifier("service", &service)?;
+    let account = validate_keyring_identifier("account", &account)?;
+    if secret.trim().is_empty() {
+        return Err("secret value cannot be empty".to_owned());
+    }
+
+    let existing = store
+        .get_secret_meta(&service, &account)
+        .map_err(|error| error.to_string())?;
+    let source_file = existing.as_ref().and_then(|meta| meta.source_file.clone());
+    let resolved_description = match description {
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        None => existing.and_then(|meta| meta.description),
+    };
+
+    authkestra_vault_core::keyring_store::set_secret(&service, &account, &secret)
+        .map_err(|error| error.to_string())?;
+
+    let meta = VaultSecretMeta {
+        service: service.clone(),
+        account: account.clone(),
+        description: resolved_description,
+        source_file,
+        updated_at: String::new(),
+    };
+    persist_meta(&meta).map_err(|meta_error| {
+        // Do not overwrite/delete the keyring entry here without cross-process
+        // coordination, because a competing writer may have stored a newer value.
+        format!(
+            "secret was saved in the OS keyring (keyring://{service}/{account}), but local Vault metadata could not be saved ({meta_error}); retry saving to record the Vault metadata row"
+        )
+    })
+}
+
+fn delete_vault_secret_in_store(
+    store: &FindingStore,
+    service: String,
+    account: String,
+) -> Result<(), String> {
+    delete_vault_secret_with(service, account, |svc, acct| {
+        store
+            .delete_secret_meta(svc, acct)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn delete_vault_secret_with<F>(
+    service: String,
+    account: String,
+    delete_meta: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, &str) -> Result<(), String>,
+{
+    let service = validate_keyring_identifier("service", &service)?;
+    let account = validate_keyring_identifier("account", &account)?;
+
+    authkestra_vault_core::keyring_store::delete_secret(&service, &account)
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = delete_meta(&service, &account) {
+        return Err(format!(
+            "secret was removed from the OS keyring (keyring://{service}/{account}), but local Vault metadata could not be deleted ({error}); delete the entry again to clear the stale metadata row"
+        ));
+    }
+    Ok(())
+}
+
+fn record_migrated_secret_meta(
+    store: &FindingStore,
+    service: &str,
+    account: &str,
+    source_file: &str,
+) -> Result<VaultSecretMeta, String> {
+    let service = {
+        let trimmed = service.trim();
+        if trimmed.is_empty() {
+            authkestra_vault_core::DEFAULT_KEYRING_SERVICE
+        } else {
+            trimmed
+        }
+    };
+    let description = store
+        .get_secret_meta(service, account)
+        .map_err(|error| error.to_string())?
+        .and_then(|meta| meta.description);
+    let meta = VaultSecretMeta {
+        service: service.to_owned(),
+        account: account.to_owned(),
+        description,
+        source_file: Some(source_file.to_owned()),
+        updated_at: String::new(),
+    };
+    store
+        .upsert_secret_meta_returning(&meta)
+        .map_err(|error| error.to_string())
 }
 
 fn validate_scan_config(config: &ScanConfig) -> Result<(), String> {
@@ -209,8 +469,15 @@ fn build_fix_action(finding: &Finding, kind: FixKind) -> Result<FixAction, Strin
             }
             let finding_suffix: String = finding.id.chars().take(8).collect();
             let account = match &finding.key_name {
-                Some(key_name) if !key_name.is_empty() => format!("{key_name}-{finding_suffix}"),
-                _ => finding.id.chars().take(16).collect(),
+                Some(key_name) => {
+                    let sanitized = sanitize_migrated_key_name(key_name);
+                    if sanitized.is_empty() {
+                        finding.id.chars().take(16).collect()
+                    } else {
+                        format!("{sanitized}-{finding_suffix}")
+                    }
+                }
+                None => finding.id.chars().take(16).collect(),
             };
             Ok(FixAction::MoveToKeyring {
                 finding_id: finding.id.clone(),
@@ -222,6 +489,24 @@ fn build_fix_action(finding: &Finding, kind: FixKind) -> Result<FixAction, Strin
             })
         }
     }
+}
+
+fn sanitize_migrated_key_name(raw: &str) -> String {
+    let mut sanitized: String = raw
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_whitespace() || ch.is_control() || matches!(ch, '/' | '\\') {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    while sanitized.contains("..") {
+        sanitized = sanitized.replace("..", ".");
+    }
+    sanitized.trim_matches(['.', '_']).to_owned()
 }
 
 fn gitignore_pattern(file_path: &Path) -> Result<String, String> {
@@ -409,5 +694,287 @@ mod tests {
 
         let error = build_fix_action(&private_key, FixKind::MoveToKeyring).unwrap_err();
         assert!(error.contains("private key"));
+    }
+
+    #[test]
+    fn rejects_invalid_keyring_identifiers_and_empty_secret() {
+        let store = FindingStore::in_memory().unwrap();
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../foo",
+            "a/b",
+            "a\\b",
+            "has space",
+            "bad\nid",
+        ] {
+            assert!(
+                validate_keyring_identifier("service", bad).is_err(),
+                "expected service {bad:?} to be rejected"
+            );
+            assert!(
+                validate_keyring_identifier("account", bad).is_err(),
+                "expected account {bad:?} to be rejected"
+            );
+        }
+
+        let err = upsert_vault_secret_in_store(
+            &store,
+            "akv".to_owned(),
+            "OPENAI_API_KEY".to_owned(),
+            "   ".to_owned(),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("secret"));
+    }
+
+    #[test]
+    fn upsert_rotate_and_delete_vault_secret_roundtrip() {
+        authkestra_vault_core::keyring_store::test_support::use_mock_keyring();
+        let store = FindingStore::in_memory().unwrap();
+        let service = "akv-commands-test".to_owned();
+        let account = "API_TOKEN_ROUNDTRIP".to_owned();
+
+        let created = upsert_vault_secret_in_store(
+            &store,
+            service.clone(),
+            account.clone(),
+            "initial-secret-value".to_owned(),
+            Some("  API token  ".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(created.service, service);
+        assert_eq!(created.account, account);
+        assert_eq!(created.description.as_deref(), Some("API token"));
+        assert!(created.source_file.is_none());
+        assert!(!created.updated_at.is_empty());
+        assert_eq!(
+            authkestra_vault_core::keyring_store::get_secret(&service, &account).unwrap(),
+            Some("initial-secret-value".to_owned())
+        );
+
+        record_migrated_secret_meta(&store, &service, &account, "/repo/.env").unwrap();
+        let after_migrate = store
+            .get_secret_meta(&service, &account)
+            .unwrap()
+            .expect("metadata should exist");
+        assert_eq!(after_migrate.description.as_deref(), Some("API token"));
+        assert_eq!(after_migrate.source_file.as_deref(), Some("/repo/.env"));
+
+        let rotated = upsert_vault_secret_in_store(
+            &store,
+            service.clone(),
+            account.clone(),
+            "rotated-secret-value".to_owned(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(rotated.description.as_deref(), Some("API token"));
+        assert_eq!(rotated.source_file.as_deref(), Some("/repo/.env"));
+        assert_eq!(
+            authkestra_vault_core::keyring_store::get_secret(&service, &account).unwrap(),
+            Some("rotated-secret-value".to_owned())
+        );
+
+        delete_vault_secret_in_store(&store, service.clone(), account.clone()).unwrap();
+        assert_eq!(
+            authkestra_vault_core::keyring_store::get_secret(&service, &account).unwrap(),
+            None
+        );
+        assert!(store.get_secret_meta(&service, &account).unwrap().is_none());
+    }
+
+    #[test]
+    fn apply_fix_preserves_success_and_returns_retryable_metadata_when_store_fails() {
+        let store = FindingStore::in_memory().unwrap();
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-meta-fail".to_owned(),
+            file_path: "/repo/.env".to_owned(),
+            line_number: Some(2),
+            fingerprint: "fp-123".to_owned(),
+            service: String::new(),
+            account: "OPENAI_API_KEY-12345678".to_owned(),
+        };
+
+        let result = apply_fix_with(
+            &action,
+            |_| Ok(()),
+            |_, _, _| Err("database locked".to_owned()),
+        )
+        .expect("completed migration must not fail when metadata save fails");
+
+        let warning = result.warning.expect("warning should be returned");
+        assert!(warning.contains("keyring://akv/OPENAI_API_KEY-12345678"));
+        assert!(warning.contains("database locked"));
+
+        let pending = result
+            .pending_vault_meta
+            .expect("pending metadata should be returned for retry");
+        assert_eq!(pending.service, "akv");
+        assert_eq!(pending.account, "OPENAI_API_KEY-12345678");
+        assert_eq!(pending.source_file, "/repo/.env");
+
+        // Retry metadata persistence without rerunning the file migration.
+        record_migrated_secret_meta(
+            &store,
+            &pending.service,
+            &pending.account,
+            &pending.source_file,
+        )
+        .unwrap();
+        let saved = store
+            .get_secret_meta("akv", "OPENAI_API_KEY-12345678")
+            .unwrap()
+            .expect("retried metadata should exist");
+        assert_eq!(saved.source_file.as_deref(), Some("/repo/.env"));
+    }
+
+    #[test]
+    fn normalizes_migrated_account_names_with_double_dots_for_vault_validation() {
+        let mut double_dot = finding("/repo/.mcp.json");
+        double_dot.id = "1122334455667788".to_owned();
+        double_dot.key_name = Some("API..KEY".to_owned());
+
+        let action = build_fix_action(&double_dot, FixKind::MoveToKeyring).unwrap();
+        match action {
+            FixAction::MoveToKeyring { account, .. } => {
+                assert_eq!(account, "API.KEY-11223344");
+                assert!(validate_keyring_identifier("account", &account).is_ok());
+            }
+            _ => panic!("expected move_to_keyring action"),
+        }
+
+        let mut dots_only = finding("/repo/.mcp.json");
+        dots_only.id = "aabbccddeeff0011".to_owned();
+        dots_only.key_name = Some("..".to_owned());
+
+        let fallback_action = build_fix_action(&dots_only, FixKind::MoveToKeyring).unwrap();
+        match fallback_action {
+            FixAction::MoveToKeyring { account, .. } => {
+                assert_eq!(account, "aabbccddeeff0011");
+                assert!(validate_keyring_identifier("account", &account).is_ok());
+            }
+            _ => panic!("expected move_to_keyring action"),
+        }
+    }
+
+    #[test]
+    fn upsert_vault_secret_preserves_keyring_and_reports_partial_failure_on_metadata_error() {
+        authkestra_vault_core::keyring_store::test_support::use_mock_keyring();
+        let store = FindingStore::in_memory().unwrap();
+        let service = "akv-partial-upsert-test".to_owned();
+        let new_account = "NEW_ENTRY_PARTIAL".to_owned();
+
+        let add_error = upsert_vault_secret_with(
+            &store,
+            service.clone(),
+            new_account.clone(),
+            "new-secret".to_owned(),
+            None,
+            |_| Err("simulated db error".to_owned()),
+        )
+        .unwrap_err();
+        assert!(add_error.contains("saved in the OS keyring"));
+        assert!(add_error.contains("simulated db error"));
+        // New secret stays in keyring instead of being blindly deleted.
+        assert_eq!(
+            authkestra_vault_core::keyring_store::get_secret(&service, &new_account).unwrap(),
+            Some("new-secret".to_owned())
+        );
+
+        let existing_account = "CONCURRENT_ENTRY".to_owned();
+        upsert_vault_secret_in_store(
+            &store,
+            service.clone(),
+            existing_account.clone(),
+            "original-secret".to_owned(),
+            Some("Keep me".to_owned()),
+        )
+        .unwrap();
+
+        let rotate_error = upsert_vault_secret_with(
+            &store,
+            service.clone(),
+            existing_account.clone(),
+            "our-rotation".to_owned(),
+            None,
+            |_| {
+                // Simulate a competing writer updating the keyring before metadata fails.
+                authkestra_vault_core::keyring_store::set_secret(
+                    &service,
+                    &existing_account,
+                    "concurrent-newer-secret",
+                )
+                .unwrap();
+                Err("disk full".to_owned())
+            },
+        )
+        .unwrap_err();
+        assert!(rotate_error.contains("saved in the OS keyring"));
+        assert!(rotate_error.contains("disk full"));
+        assert_eq!(
+            authkestra_vault_core::keyring_store::get_secret(&service, &existing_account).unwrap(),
+            Some("concurrent-newer-secret".to_owned())
+        );
+
+        // Returns persisted row directly without requiring a separate readback.
+        let returned = upsert_vault_secret_with(
+            &store,
+            service.clone(),
+            "DIRECT_RETURN_KEY".to_owned(),
+            "direct-secret".to_owned(),
+            Some("direct".to_owned()),
+            |meta| {
+                Ok(VaultSecretMeta {
+                    updated_at: "2099-04-01T00:00:00Z".to_owned(),
+                    ..meta.clone()
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(returned.account, "DIRECT_RETURN_KEY");
+        assert_eq!(returned.description.as_deref(), Some("direct"));
+        assert_eq!(returned.updated_at, "2099-04-01T00:00:00Z");
+        assert!(
+            store
+                .get_secret_meta(&service, "DIRECT_RETURN_KEY")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn delete_vault_secret_reports_partial_outcome_when_metadata_delete_fails() {
+        authkestra_vault_core::keyring_store::test_support::use_mock_keyring();
+        let store = FindingStore::in_memory().unwrap();
+        let service = "akv-partial-delete-test".to_owned();
+        let account = "PARTIAL_DELETE_KEY".to_owned();
+
+        upsert_vault_secret_in_store(
+            &store,
+            service.clone(),
+            account.clone(),
+            "secret-to-delete".to_owned(),
+            None,
+        )
+        .unwrap();
+
+        let error = delete_vault_secret_with(service.clone(), account.clone(), |_, _| {
+            Err("sqlite readonly".to_owned())
+        })
+        .unwrap_err();
+        assert!(error.contains("removed from the OS keyring"));
+        assert!(error.contains("delete the entry again"));
+        assert_eq!(
+            authkestra_vault_core::keyring_store::get_secret(&service, &account).unwrap(),
+            None
+        );
+
+        // Retrying delete clears the stale metadata row even though keyring entry is gone.
+        delete_vault_secret_in_store(&store, service.clone(), account.clone()).unwrap();
+        assert!(store.get_secret_meta(&service, &account).unwrap().is_none());
     }
 }
