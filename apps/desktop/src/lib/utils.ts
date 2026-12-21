@@ -91,3 +91,135 @@ export function claudeDenyRule(path: string): string {
 export function truncate(value: string, length: number): string {
   return value.length <= length ? value : `${value.slice(0, length)}…`;
 }
+
+const KNOWN_HOME_SUBDIRS = new Set([
+  ".ssh",
+  ".claude",
+  ".aws",
+  "dev",
+  "projects",
+  "workspace",
+]);
+
+const HIDDEN_HOME_SUBDIRS = new Set([".ssh", ".claude", ".aws"]);
+
+/** Strip trailing path separators (preserving root `/` or Windows drive `C:\`). */
+function trimTrailingSeparators(path: string): string {
+  if (/^[A-Za-z]:[\\/]+$/.test(path)) {
+    return path.slice(0, 3);
+  }
+  if (/^[\\/]+$/.test(path)) {
+    return path.slice(0, 1);
+  }
+  return path.replace(/[\\/]+$/, "");
+}
+
+/** Check whether `fullPath` is equal to `prefix` or nested directly beneath it. */
+function isPathWithin(fullPath: string, prefix: string): boolean {
+  const normalizedPrefix = trimTrailingSeparators(prefix);
+  if (fullPath === normalizedPrefix) {
+    return true;
+  }
+  if (!fullPath.startsWith(normalizedPrefix)) {
+    return false;
+  }
+  const nextChar = fullPath[normalizedPrefix.length];
+  return nextChar === "/" || nextChar === "\\";
+}
+
+/**
+ * Infer the user's home directory from default scan roots returned by the backend
+ * (e.g. `/home/alice/.ssh` -> `/home/alice`).
+ */
+export function inferHomeDir(roots: string[]): string | null {
+  for (const root of roots) {
+    const trimmed = trimTrailingSeparators(root);
+    const leaf = fileName(trimmed).toLowerCase();
+    if (!KNOWN_HOME_SUBDIRS.has(leaf)) {
+      continue;
+    }
+    const parent = parentDirectory(trimmed);
+    if (parent && parent !== ".") {
+      return trimTrailingSeparators(parent);
+    }
+  }
+  return null;
+}
+
+/** Replace a leading home directory prefix with `~` when known. */
+export function shortenHomePath(path: string, homeDir: string | null): string {
+  if (!homeDir) {
+    return path;
+  }
+  const normalizedHome = trimTrailingSeparators(homeDir);
+  if (!isPathWithin(path, normalizedHome)) {
+    return path;
+  }
+  return `~${path.slice(normalizedHome.length)}`;
+}
+
+/** Expand a leading `~` or `~/` path using the inferred home directory. */
+export function expandTildePath(path: string, homeDir: string | null): string {
+  const trimmed = path.trim();
+  if (!homeDir) {
+    return trimmed;
+  }
+  const normalizedHome = trimTrailingSeparators(homeDir);
+  if (trimmed === "~") {
+    return normalizedHome;
+  }
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return `${normalizedHome}${trimmed.slice(1)}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Format a finding's file path concisely for the dense findings list:
+ * - Files under `~/.ssh`, `~/.claude`, or `~/.aws` render as `~/.ssh/id_ed25519`.
+ * - Files inside a scan root strip the root prefix, keeping the root basename
+ *   when the file sits directly at the root level (e.g. `demo-repo/.env`).
+ * - Falls back to `shortenHomePath`.
+ */
+export function relativeFindingPath(
+  filePath: string,
+  roots: string[],
+  homeDir: string | null,
+): string {
+  if (homeDir) {
+    const normalizedHome = trimTrailingSeparators(homeDir);
+    if (isPathWithin(filePath, normalizedHome)) {
+      const rest = filePath.slice(normalizedHome.length).replace(/^[\\/]+/, "");
+      const firstSegment = rest.split(/[\\/]/)[0]?.toLowerCase() ?? "";
+      if (HIDDEN_HOME_SUBDIRS.has(firstSegment)) {
+        return shortenHomePath(filePath, homeDir);
+      }
+    }
+  }
+
+  let bestRoot: string | null = null;
+  for (const root of roots) {
+    const normalized = trimTrailingSeparators(root);
+    if (
+      normalized.length > 0 &&
+      isPathWithin(filePath, normalized) &&
+      (bestRoot === null || normalized.length > bestRoot.length)
+    ) {
+      bestRoot = normalized;
+    }
+  }
+
+  if (bestRoot) {
+    const relative = filePath.slice(bestRoot.length).replace(/^[\\/]+/, "");
+    if (relative.length === 0) {
+      return fileName(bestRoot);
+    }
+    if (!relative.includes("/") && !relative.includes("\\")) {
+      const separator = bestRoot.includes("\\") && !bestRoot.includes("/") ? "\\" : "/";
+      return `${fileName(bestRoot)}${separator}${relative}`;
+    }
+    return relative;
+  }
+
+  return shortenHomePath(filePath, homeDir);
+}

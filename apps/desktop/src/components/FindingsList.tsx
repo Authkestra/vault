@@ -1,342 +1,384 @@
-import { useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef } from "react";
 import type { Finding, Severity } from "../types";
 import {
-  CATEGORY_LABELS,
+  CATEGORY_SHORT_LABELS,
   SEVERITY_BADGE_CLASSES,
   SEVERITY_DOT_CLASSES,
   SEVERITY_LABELS,
-  SEVERITY_ORDER,
-  SEVERITY_TAB_ACTIVE_CLASSES,
 } from "../lib/findings";
-import { errorMessage, truncate } from "../lib/utils";
+import { fileName, relativeFindingPath } from "../lib/utils";
+
+export type SeverityFilter = "all" | Severity;
 
 interface FindingsListProps {
   findings: Finding[];
+  filteredFindings: Finding[];
+  counts: { all: number; high: number; medium: number; low: number };
+  snoozedCount: number;
+  severityFilter: SeverityFilter;
+  onSeverityFilterChange: (filter: SeverityFilter) => void;
+  searchQuery: string;
+  onSearchQueryChange: (query: string) => void;
+  showSnoozed: boolean;
+  onToggleShowSnoozed: () => void;
+  selectedFindingId: string | null;
+  onSelectFinding: (finding: Finding) => void;
   isScanning: boolean;
-  onFix: (finding: Finding) => void;
-  onSnoozed: (id: string, snoozed: boolean) => void;
+  canScan: boolean;
+  onScan: () => void;
+  roots: string[];
+  homeDir: string | null;
 }
 
+const FILTER_OPTIONS: ReadonlyArray<{ value: SeverityFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "high", label: "High" },
+  { value: "medium", label: "Medium" },
+  { value: "low", label: "Low" },
+];
+
 /**
- * Severity-grouped findings dashboard.
+ * Edge-to-edge center findings list with a slim toolbar.
  *
- * Rows only ever render `masked_preview` and a truncated SHA-256
- * `fingerprint`: raw secret values are never part of the IPC contract.
+ * Rows only ever render `key_name`, relative paths, severity, and category
+ * badges. Masked previews and fingerprints appear in the docked inspector.
  */
 export default function FindingsList({
   findings,
+  filteredFindings,
+  counts,
+  snoozedCount,
+  severityFilter,
+  onSeverityFilterChange,
+  searchQuery,
+  onSearchQueryChange,
+  showSnoozed,
+  onToggleShowSnoozed,
+  selectedFindingId,
+  onSelectFinding,
   isScanning,
-  onFix,
-  onSnoozed,
+  canScan,
+  onScan,
+  roots,
+  homeDir,
 }: FindingsListProps) {
-  const [activeTab, setActiveTab] = useState<Severity>("high");
-  const [showSnoozed, setShowSnoozed] = useState(false);
-  const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
-  const [snoozeError, setSnoozeError] = useState<string | null>(null);
+  const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const visibleFindings = useMemo(
-    () => findings.filter((finding) => showSnoozed || !finding.snoozed),
-    [findings, showSnoozed],
-  );
-
-  const counts = useMemo(() => {
-    const next: Record<Severity, number> = { high: 0, medium: 0, low: 0 };
-    for (const finding of visibleFindings) {
-      next[finding.severity] += 1;
+  useEffect(() => {
+    if (!selectedFindingId) {
+      return;
     }
-    return next;
-  }, [visibleFindings]);
+    const node = rowRefs.current.get(selectedFindingId);
+    node?.scrollIntoView({ block: "nearest" });
+  }, [selectedFindingId]);
 
-  const activeFindings = useMemo(
-    () => visibleFindings.filter((finding) => finding.severity === activeTab),
-    [visibleFindings, activeTab],
-  );
-
-  const snoozedCount = useMemo(
-    () => findings.filter((finding) => finding.snoozed).length,
-    [findings],
-  );
-
-  const hiddenSnoozedInTab = useMemo(
-    () =>
-      findings.filter(
-        (finding) => finding.snoozed && finding.severity === activeTab,
-      ).length,
-    [findings, activeTab],
-  );
-
-  async function toggleSnooze(finding: Finding) {
-    const nextSnoozed = !finding.snoozed;
-    setSnoozeError(null);
-    setPendingIds((current) => new Set(current).add(finding.id));
-
-    try {
-      await invoke("snooze_finding", {
-        id: finding.id,
-        fingerprint: finding.fingerprint,
-        snoozed: nextSnoozed,
-      });
-      onSnoozed(finding.id, nextSnoozed);
-    } catch (cause) {
-      setSnoozeError(
-        `Could not ${nextSnoozed ? "snooze" : "unsnooze"} this finding: ${errorMessage(cause)}`,
-      );
-    } finally {
-      setPendingIds((current) => {
-        const next = new Set(current);
-        next.delete(finding.id);
-        return next;
-      });
-    }
-  }
+  const hasActiveFilter =
+    severityFilter !== "all" || searchQuery.trim().length > 0;
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-900/60">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800 px-5 py-4">
-        <div>
-          <h2 className="text-sm font-semibold text-neutral-100">Findings</h2>
-          <p className="mt-0.5 text-xs text-neutral-400">
-            {isScanning
-              ? "Streaming results as the scan runs."
-              : findings.length === 0
-                ? "No findings in this scan yet."
-                : `${findings.length} finding${findings.length === 1 ? "" : "s"} in this scan${
-                    snoozedCount > 0 ? ` · ${snoozedCount} snoozed` : ""
-                  }.`}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 text-xs text-neutral-400">
-          <span>Show snoozed</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={showSnoozed}
-            aria-label="Show snoozed findings"
-            onClick={() => setShowSnoozed((current) => !current)}
-            className={[
-              "relative inline-flex h-5 w-9 items-center rounded-full border transition-colors",
-              showSnoozed
-                ? "border-emerald-500/60 bg-emerald-500/80"
-                : "border-neutral-700 bg-neutral-800",
-            ].join(" ")}
-          >
-            <span
-              className={[
-                "inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform",
-                showSnoozed ? "translate-x-[18px]" : "translate-x-[3px]",
-              ].join(" ")}
-            />
-          </button>
-        </div>
-      </header>
-
-      <div className="flex gap-1 overflow-x-auto border-b border-neutral-800 px-3 py-2">
-        {SEVERITY_ORDER.map((severity) => {
-          const active = activeTab === severity;
-          return (
-            <button
-              key={severity}
-              type="button"
-              onClick={() => setActiveTab(severity)}
-              aria-pressed={active}
-              className={[
-                "flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
-                active
-                  ? SEVERITY_TAB_ACTIVE_CLASSES[severity]
-                  : "border-transparent text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-200",
-              ].join(" ")}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${SEVERITY_DOT_CLASSES[severity]}`}
-              />
-              {SEVERITY_LABELS[severity]}
-              <span
+    <section className="flex min-h-0 flex-1 flex-col bg-[#0e0f12]">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[#22252d] px-3">
+        <div
+          role="group"
+          aria-label="Filter findings by severity"
+          className="inline-flex h-7 shrink-0 items-center rounded-md border border-[#242833] bg-[#14161a] p-0.5"
+        >
+          {FILTER_OPTIONS.map((option) => {
+            const active = severityFilter === option.value;
+            const count = counts[option.value];
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onSeverityFilterChange(option.value)}
                 className={[
-                  "rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums",
+                  "inline-flex h-6 items-center gap-1 rounded px-2 text-[11.5px] font-medium transition-colors",
                   active
-                    ? "bg-black/20 text-current"
-                    : "bg-neutral-800 text-neutral-400",
+                    ? "bg-[#232834] text-[#f3f4f6] shadow-xs"
+                    : "text-[#8b92a1] hover:text-[#d1d5db]",
                 ].join(" ")}
               >
-                {counts[severity]}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {snoozeError && (
-        <div
-          role="alert"
-          className="mx-4 mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300"
-        >
-          {snoozeError}
+                <span>{option.label}</span>
+                <span className="tabular-nums opacity-75">({count})</span>
+              </button>
+            );
+          })}
         </div>
-      )}
 
-      <div className="space-y-2 p-4">
-        {activeFindings.length === 0 ? (
+        {(snoozedCount > 0 || showSnoozed) && (
+          <button
+            type="button"
+            aria-pressed={showSnoozed}
+            onClick={onToggleShowSnoozed}
+            className={[
+              "h-7 shrink-0 rounded-md border px-2 text-[11px] font-medium transition-colors",
+              showSnoozed
+                ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300"
+                : "border-[#242833] bg-[#14161a] text-[#8b92a1] hover:text-[#eceef2]",
+            ].join(" ")}
+          >
+            Snoozed ({snoozedCount})
+          </button>
+        )}
+
+        <div className="relative ml-auto min-w-[130px] max-w-[260px] flex-1">
+          <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[#5c6373]">
+            <SearchIcon />
+          </span>
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(event) => onSearchQueryChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                if (searchQuery.length > 0) {
+                  onSearchQueryChange("");
+                } else {
+                  searchInputRef.current?.blur();
+                }
+              }
+            }}
+            placeholder="Filter findings..."
+            aria-label="Filter findings"
+            spellCheck={false}
+            autoComplete="off"
+            className="h-7 w-full select-text rounded-md border border-[#242833] bg-[#14161a] pl-7 pr-6 text-[12px] text-[#eceef2] placeholder:text-[#5c6373] focus:border-emerald-500/50 focus:outline-none"
+          />
+          {searchQuery.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onSearchQueryChange("")}
+              aria-label="Clear search"
+              className="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-[#666d7d] hover:bg-white/[0.08] hover:text-[#eceef2]"
+            >
+              <ClearIcon />
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={!canScan}
+          onClick={onScan}
+          title="Run scan (Ctrl+R / ⌘R)"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[#2a2f3d] bg-[#14161a] px-2.5 text-[12px] font-medium text-[#eceef2] transition-colors hover:border-emerald-500/50 hover:bg-[#1a1f28] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {isScanning ? <SpinnerIcon /> : <PlayIcon />}
+          <span>{isScanning ? "Scanning…" : "Scan"}</span>
+        </button>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {filteredFindings.length === 0 ? (
           <EmptyState
-            tab={activeTab}
             isScanning={isScanning}
             hasAnyFindings={findings.length > 0}
-            hiddenSnoozed={showSnoozed ? 0 : hiddenSnoozedInTab}
+            hasActiveFilter={hasActiveFilter}
+            hiddenSnoozed={!showSnoozed && snoozedCount > 0}
+            snoozedCount={snoozedCount}
+            canScan={canScan}
+            onScan={onScan}
+            onResetFilters={() => {
+              onSeverityFilterChange("all");
+              onSearchQueryChange("");
+            }}
+            onShowSnoozed={onToggleShowSnoozed}
           />
         ) : (
-          activeFindings.map((finding) => (
-            <FindingRow
-              key={finding.id}
-              finding={finding}
-              pending={pendingIds.has(finding.id)}
-              onFix={onFix}
-              onSnooze={toggleSnooze}
-            />
-          ))
+          <div
+            role="listbox"
+            aria-label="Scan findings"
+            className="divide-y divide-[#1e2129]"
+          >
+            {filteredFindings.map((finding) => {
+              const isSelected = finding.id === selectedFindingId;
+              const title = finding.key_name ?? fileName(finding.file_path);
+              const relativePath = relativeFindingPath(
+                finding.file_path,
+                roots,
+                homeDir,
+              );
+              const pathWithLine =
+                finding.line_number !== null
+                  ? `${relativePath}:${finding.line_number}`
+                  : relativePath;
+
+              return (
+                <button
+                  key={finding.id}
+                  ref={(node) => {
+                    if (node) {
+                      rowRefs.current.set(finding.id, node);
+                    } else {
+                      rowRefs.current.delete(finding.id);
+                    }
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  onClick={() => onSelectFinding(finding)}
+                  className={[
+                    "flex w-full items-center justify-between gap-3 border-l-2 px-3.5 py-2.5 text-left transition-colors",
+                    isSelected
+                      ? "border-l-[#10b981] bg-[#17202b]"
+                      : "border-l-transparent bg-transparent hover:bg-[#14161a]",
+                  ].join(" ")}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${SEVERITY_DOT_CLASSES[finding.severity]}`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate font-mono text-[12px] font-medium text-[#f3f4f6]">
+                          {title}
+                        </span>
+                        {finding.snoozed && (
+                          <span className="shrink-0 rounded border border-[#2a2f3d] bg-[#14161a] px-1.5 py-px font-mono text-[9.5px] text-[#7c8496]">
+                            Snoozed
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className="block select-text truncate font-mono text-[11px] text-[#7c8496]"
+                        title={finding.file_path}
+                      >
+                        {pathWithLine}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {finding.is_git_tracked && (
+                      <span className="rounded border border-red-500/35 bg-red-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-red-300">
+                        Tracked in Git
+                      </span>
+                    )}
+                    <span
+                      className={[
+                        "rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase",
+                        SEVERITY_BADGE_CLASSES[finding.severity],
+                      ].join(" ")}
+                    >
+                      {SEVERITY_LABELS[finding.severity]}
+                    </span>
+                    {!finding.is_git_tracked && (
+                      <span className="rounded border border-[#2a2f3d] bg-[#14161a] px-1.5 py-0.5 font-mono text-[10px] text-[#9ca3af]">
+                        {CATEGORY_SHORT_LABELS[finding.category]}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
     </section>
   );
 }
 
-interface FindingRowProps {
-  finding: Finding;
-  pending: boolean;
-  onFix: (finding: Finding) => void;
-  onSnooze: (finding: Finding) => void;
-}
-
-function FindingRow({ finding, pending, onFix, onSnooze }: FindingRowProps) {
-  return (
-    <article className="rounded-xl border border-neutral-800 bg-neutral-950/70 p-4 transition-colors hover:border-neutral-700">
-      <div className="flex flex-wrap items-center gap-2">
-        <span
-          className={[
-            "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide",
-            SEVERITY_BADGE_CLASSES[finding.severity],
-          ].join(" ")}
-        >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${SEVERITY_DOT_CLASSES[finding.severity]}`}
-          />
-          {SEVERITY_LABELS[finding.severity]}
-        </span>
-        <span className="text-xs font-medium text-neutral-300">
-          {CATEGORY_LABELS[finding.category]}
-        </span>
-        <span className="rounded bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] text-neutral-500">
-          {finding.rule_id}
-        </span>
-        {finding.is_git_tracked && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10px] font-medium text-red-300">
-            <WarningIcon />
-            Tracked in Git
-          </span>
-        )}
-        {!finding.is_git_ignored && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-orange-500/40 bg-orange-500/10 px-2 py-0.5 text-[10px] font-medium text-orange-300">
-            <WarningIcon />
-            Not git-ignored
-          </span>
-        )}
-        {finding.snoozed && (
-          <span className="rounded-full border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-neutral-400">
-            Snoozed
-          </span>
-        )}
-      </div>
-
-      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-        <span
-          className="break-all font-mono text-neutral-300"
-          title={finding.file_path}
-        >
-          {finding.file_path}
-          {finding.line_number !== null && (
-            <span className="text-neutral-500">:{finding.line_number}</span>
-          )}
-        </span>
-        {finding.key_name && (
-          <span className="rounded bg-neutral-900 px-1.5 py-0.5 font-mono text-[11px] text-neutral-400">
-            {finding.key_name}
-          </span>
-        )}
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <code
-            className="rounded-md border border-neutral-800 bg-neutral-900 px-2 py-1 font-mono text-xs text-emerald-300/90"
-            title="Masked preview — raw secret values are never stored"
-          >
-            {finding.masked_preview}
-          </code>
-          <span
-            className="font-mono text-[10px] text-neutral-600"
-            title="SHA-256 fingerprint (truncated)"
-          >
-            fp {truncate(finding.fingerprint, 12)}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onSnooze(finding)}
-            disabled={pending}
-            className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-neutral-300 transition-colors hover:border-neutral-600 hover:text-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {pending ? "Saving…" : finding.snoozed ? "Unsnooze" : "Snooze"}
-          </button>
-          <button
-            type="button"
-            onClick={() => onFix(finding)}
-            className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400/60 hover:bg-emerald-500/20"
-          >
-            Fix
-          </button>
-        </div>
-      </div>
-    </article>
-  );
-}
-
 interface EmptyStateProps {
-  tab: Severity;
   isScanning: boolean;
   hasAnyFindings: boolean;
-  hiddenSnoozed: number;
+  hasActiveFilter: boolean;
+  hiddenSnoozed: boolean;
+  snoozedCount: number;
+  canScan: boolean;
+  onScan: () => void;
+  onResetFilters: () => void;
+  onShowSnoozed: () => void;
 }
 
 function EmptyState({
-  tab,
   isScanning,
   hasAnyFindings,
+  hasActiveFilter,
   hiddenSnoozed,
+  snoozedCount,
+  canScan,
+  onScan,
+  onResetFilters,
+  onShowSnoozed,
 }: EmptyStateProps) {
-  const message = isScanning
-    ? "The scan is still running — findings appear here the moment they are found."
-    : hiddenSnoozed > 0
-      ? `${hiddenSnoozed} snoozed finding${hiddenSnoozed === 1 ? "" : "s"} hidden. Turn on “Show snoozed” to review them.`
-      : hasAnyFindings
-        ? "Nothing matched this severity in the selected folders."
-        : "Choose a folder above and run a scan to look for exposed secrets.";
+  let title = "No scan results yet";
+  let description = "Select scan scopes in the sidebar and run a scan.";
+  let action: React.ReactNode = null;
+
+  if (isScanning) {
+    title = "Scanning selected folders…";
+    description = "Findings stream here as they are detected.";
+  } else if (hasActiveFilter && hasAnyFindings) {
+    title = "No matching findings";
+    description = "Adjust the severity filter or search query.";
+    action = (
+      <button
+        type="button"
+        onClick={onResetFilters}
+        className="mt-3 h-7 rounded-md border border-[#2a2f3d] bg-[#14161a] px-3 text-[12px] font-medium text-[#d1d5db] transition-colors hover:border-[#3b4254] hover:text-[#f3f4f6]"
+      >
+        Reset filters
+      </button>
+    );
+  } else if (hiddenSnoozed && hasAnyFindings) {
+    title = "All findings are snoozed";
+    description = `${snoozedCount} snoozed finding${snoozedCount === 1 ? "" : "s"} hidden from view.`;
+    action = (
+      <button
+        type="button"
+        onClick={onShowSnoozed}
+        className="mt-3 h-7 rounded-md border border-[#2a2f3d] bg-[#14161a] px-3 text-[12px] font-medium text-[#d1d5db] transition-colors hover:border-[#3b4254] hover:text-[#f3f4f6]"
+      >
+        Show snoozed
+      </button>
+    );
+  } else if (canScan) {
+    action = (
+      <button
+        type="button"
+        onClick={onScan}
+        className="mt-3 inline-flex h-7 items-center gap-1.5 rounded-md bg-[#10b981] px-3 text-[12px] font-semibold text-[#06130e] transition-colors hover:bg-emerald-400"
+      >
+        <PlayIcon />
+        <span>Scan now</span>
+      </button>
+    );
+  }
 
   return (
-    <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-      <div className="flex h-11 w-11 items-center justify-center rounded-full border border-neutral-800 bg-neutral-900 text-neutral-500">
+    <div className="flex h-full flex-col items-center justify-center px-6 py-12 text-center">
+      <div className="flex h-9 w-9 items-center justify-center rounded-md border border-[#22252d] bg-[#14161a] text-[#5c6373]">
         <ShieldIcon />
       </div>
-      <h3 className="mt-3 text-sm font-medium text-neutral-200">
-        No {SEVERITY_LABELS[tab].toLowerCase()} findings
-      </h3>
-      <p className="mt-1 max-w-sm text-xs text-neutral-500">{message}</p>
+      <h3 className="mt-3 text-[13px] font-medium text-[#d1d5db]">{title}</h3>
+      <p className="mt-1 max-w-xs text-[12px] text-[#666d7d]">{description}</p>
+      {action}
     </div>
   );
 }
 
-function WarningIcon() {
+function SearchIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      className="h-3.5 w-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+    >
+      <circle cx="7" cy="7" r="4.25" />
+      <path d="m10.2 10.2 3 3" />
+    </svg>
+  );
+}
+
+function ClearIcon() {
   return (
     <svg
       viewBox="0 0 16 16"
@@ -344,13 +386,38 @@ function WarningIcon() {
       className="h-3 w-3"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth="1.7"
       strokeLinecap="round"
-      strokeLinejoin="round"
     >
-      <path d="M8 1.8 14.5 13.5h-13L8 1.8Z" />
-      <path d="M8 6.2v3.2" />
-      <circle cx="8" cy="11.4" r="0.4" fill="currentColor" stroke="none" />
+      <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" />
+    </svg>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      className="h-3 w-3"
+      fill="currentColor"
+    >
+      <path d="M4.5 3.2v9.6L12.5 8 4.5 3.2Z" />
+    </svg>
+  );
+}
+
+function SpinnerIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      className="h-3 w-3 animate-spin text-emerald-400"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+    >
+      <path d="M13.5 8a5.5 5.5 0 1 1-3.8-5.2" strokeLinecap="round" />
     </svg>
   );
 }
@@ -360,10 +427,10 @@ function ShieldIcon() {
     <svg
       viewBox="0 0 24 24"
       aria-hidden="true"
-      className="h-5 w-5"
+      className="h-4 w-4"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth="1.6"
       strokeLinecap="round"
       strokeLinejoin="round"
     >

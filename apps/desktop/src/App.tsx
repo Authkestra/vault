@@ -1,11 +1,19 @@
-import { useCallback, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Finding, PendingVaultMeta, ScanEvent } from "./types";
 import ScopeSelector from "./components/ScopeSelector";
-import FindingsList from "./components/FindingsList";
+import FindingsList, { type SeverityFilter } from "./components/FindingsList";
 import FixDrawer from "./components/FixDrawer";
 import VaultManager from "./components/VaultManager";
-import { errorMessage } from "./lib/utils";
+import { CATEGORY_LABELS, CATEGORY_SHORT_LABELS } from "./lib/findings";
+import { errorMessage, expandTildePath, inferHomeDir } from "./lib/utils";
 
 type AppView = "scanner" | "vault";
 
@@ -24,17 +32,17 @@ const APP_TABS: ReadonlyArray<{ id: AppView; label: string }> = [
 ];
 
 /**
- * akv dashboard.
+ * akv edge-to-edge 3-pane desktop utility shell.
  *
- * A scan streams `ScanEvent`s through a typed Tauri `Channel`: findings are
- * appended to state as they arrive and the scan is marked complete when the
- * backend sends `Finished`.
+ * Left sidebar: brand mark, navigation, and scan scopes.
+ * Center pane: Scanner findings list or dense Vault table.
+ * Right inspector: permanently docked finding details & fix preview.
+ * Bottom bar: keyring/scan status and finding summary.
  */
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>("scanner");
   const [findings, setFindings] = useState<Finding[]>([]);
   const [isScanning, setIsScanning] = useState(false);
-  const [scanTotal, setScanTotal] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedFinding, setSelectedFinding] = useState<Finding | null>(null);
   const [pendingMetadata, setPendingMetadata] = useState<
@@ -46,9 +54,130 @@ export default function App() {
   const retryingMetaKeysRef = useRef<Set<string>>(new Set());
   const [vaultRefreshToken, setVaultRefreshToken] = useState(0);
 
-  const handleScan = useCallback(async (roots: string[]) => {
+  // Scan scope state lifted from ScopeSelector so the center toolbar and
+  // Ctrl+R / Cmd+R shortcut can trigger scans directly.
+  const [roots, setRoots] = useState<string[]>([]);
+  const [selectedRoots, setSelectedRoots] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [isLoadingRoots, setIsLoadingRoots] = useState(true);
+  const [rootsError, setRootsError] = useState<string | null>(null);
+
+  // Scanner filter state.
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showSnoozed, setShowSnoozed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    invoke<string[]>("get_default_scan_roots")
+      .then((defaults) => {
+        if (cancelled) {
+          return;
+        }
+        setRoots(defaults);
+        setSelectedRoots(new Set(defaults));
+      })
+      .catch((cause) => {
+        if (cancelled) {
+          return;
+        }
+        setRootsError(`Could not load default folders: ${errorMessage(cause)}`);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingRoots(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const homeDir = useMemo(() => inferHomeDir(roots), [roots]);
+  const activeRoots = useMemo(
+    () => roots.filter((root) => selectedRoots.has(root)),
+    [roots, selectedRoots],
+  );
+  const canScan = !isScanning && activeRoots.length > 0;
+
+  const visibleBySnooze = useMemo(
+    () => findings.filter((finding) => showSnoozed || !finding.snoozed),
+    [findings, showSnoozed],
+  );
+
+  const counts = useMemo(() => {
+    const next = { all: 0, high: 0, medium: 0, low: 0 };
+    for (const finding of visibleBySnooze) {
+      next.all += 1;
+      next[finding.severity] += 1;
+    }
+    return next;
+  }, [visibleBySnooze]);
+
+  const snoozedCount = useMemo(
+    () => findings.filter((finding) => finding.snoozed).length,
+    [findings],
+  );
+
+  const filteredFindings = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return visibleBySnooze.filter((finding) => {
+      if (severityFilter !== "all" && finding.severity !== severityFilter) {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      return (
+        (finding.key_name?.toLowerCase().includes(query) ?? false) ||
+        finding.file_path.toLowerCase().includes(query) ||
+        finding.rule_id.toLowerCase().includes(query) ||
+        finding.masked_preview.toLowerCase().includes(query) ||
+        CATEGORY_LABELS[finding.category].toLowerCase().includes(query) ||
+        CATEGORY_SHORT_LABELS[finding.category].toLowerCase().includes(query)
+      );
+    });
+  }, [visibleBySnooze, severityFilter, searchQuery]);
+
+  const handleToggleRoot = useCallback((root: string) => {
+    setSelectedRoots((current) => {
+      const next = new Set(current);
+      if (next.has(root)) {
+        next.delete(root);
+      } else {
+        next.add(root);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleAddRoot = useCallback(
+    (rawPath: string) => {
+      const resolved = expandTildePath(rawPath, homeDir);
+      if (!resolved) {
+        return;
+      }
+      setRoots((current) =>
+        current.includes(resolved) ? current : [...current, resolved],
+      );
+      setSelectedRoots((current) => new Set(current).add(resolved));
+    },
+    [homeDir],
+  );
+
+  const handleRemoveRoot = useCallback((root: string) => {
+    setRoots((current) => current.filter((item) => item !== root));
+    setSelectedRoots((current) => {
+      const next = new Set(current);
+      next.delete(root);
+      return next;
+    });
+  }, []);
+
+  const handleScan = useCallback(async (scanRoots: string[]) => {
     setFindings([]);
-    setScanTotal(null);
     setError(null);
     setSelectedFinding(null);
     setIsScanning(true);
@@ -59,14 +188,13 @@ export default function App() {
         setFindings((current) => [...current, message.data]);
       } else if (message.event === "finished") {
         setIsScanning(false);
-        setScanTotal(message.data.total);
       }
     };
 
     try {
-      await invoke("start_scan", { config: { roots }, onEvent });
-      // `start_scan` resolves after the `finished` event; this is a safety net
-      // in case the channel closes early.
+      await invoke("start_scan", { config: { roots: scanRoots }, onEvent });
+      // `start_scan` resolves after the `finished` event; safety net if the
+      // channel closes early.
       setIsScanning(false);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -89,7 +217,7 @@ export default function App() {
     setFindings((current) => current.filter((finding) => finding.id !== id));
   }, []);
 
-  const handleFix = useCallback((finding: Finding) => {
+  const handleSelectFinding = useCallback((finding: Finding) => {
     setSelectedFinding(finding);
   }, []);
 
@@ -145,17 +273,90 @@ export default function App() {
     }
   }, []);
 
+  // Global Scanner keyboard navigation: ArrowUp / ArrowDown / Escape / Ctrl+R / Cmd+R.
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (activeView !== "scanner") {
+        return;
+      }
+      if (document.querySelector("dialog[open]")) {
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r") {
+        event.preventDefault();
+        if (!isScanning && activeRoots.length > 0) {
+          void handleScan(activeRoots);
+        }
+        return;
+      }
+
+      const target = event.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (event.key === "ArrowDown") {
+        if (filteredFindings.length === 0) {
+          return;
+        }
+        event.preventDefault();
+        const currentIndex = selectedFinding
+          ? filteredFindings.findIndex((item) => item.id === selectedFinding.id)
+          : -1;
+        const nextIndex =
+          currentIndex === -1
+            ? 0
+            : Math.min(filteredFindings.length - 1, currentIndex + 1);
+        setSelectedFinding(filteredFindings[nextIndex]);
+      } else if (event.key === "ArrowUp") {
+        if (filteredFindings.length === 0) {
+          return;
+        }
+        event.preventDefault();
+        const currentIndex = selectedFinding
+          ? filteredFindings.findIndex((item) => item.id === selectedFinding.id)
+          : -1;
+        const nextIndex =
+          currentIndex === -1
+            ? filteredFindings.length - 1
+            : Math.max(0, currentIndex - 1);
+        setSelectedFinding(filteredFindings[nextIndex]);
+      } else if (event.key === "Escape") {
+        if (selectedFinding !== null) {
+          event.preventDefault();
+          setSelectedFinding(null);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    activeView,
+    activeRoots,
+    filteredFindings,
+    handleScan,
+    isScanning,
+    selectedFinding,
+  ]);
+
   const tabRefs = useRef<Record<AppView, HTMLButtonElement | null>>({
     scanner: null,
     vault: null,
   });
 
   const handleTabKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    (event: ReactKeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
       let nextIndex: number | null = null;
-      if (event.key === "ArrowRight") {
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
         nextIndex = (currentIndex + 1) % APP_TABS.length;
-      } else if (event.key === "ArrowLeft") {
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
         nextIndex = (currentIndex - 1 + APP_TABS.length) % APP_TABS.length;
       } else if (event.key === "Home") {
         nextIndex = 0;
@@ -174,27 +375,27 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-100">
-      <header className="sticky top-0 z-10 border-b border-neutral-800 bg-neutral-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-5 py-3">
-          <div className="flex items-center gap-3">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-              <ShieldIcon />
-            </span>
-            <div>
-              <h1 className="text-sm font-semibold tracking-tight">
+    <div className="flex h-screen w-screen select-none flex-col overflow-hidden bg-[#0e0f12] text-[13px] text-[#eceef2]">
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Sidebar */}
+        <aside className="flex w-[210px] shrink-0 flex-col border-r border-[#22252d] bg-[#0e0f12]">
+          <div className="flex shrink-0 items-center gap-2.5 px-3.5 py-3">
+            <AuthkestraLogo />
+            <div className="min-w-0">
+              <h1 className="text-[13px] font-semibold leading-tight tracking-tight text-[#f3f4f6]">
                 akv
               </h1>
-              <p className="text-[11px] text-neutral-500">
-                Local Secret Manager
+              <p className="truncate text-[11px] leading-tight text-[#7c8496]">
+                Authkestra Vault
               </p>
             </div>
           </div>
 
-          <div
+          <nav
             role="tablist"
             aria-label="Workspace view"
-            className="inline-flex items-center rounded-xl border border-neutral-800 bg-neutral-900 p-1"
+            aria-orientation="vertical"
+            className="shrink-0 space-y-0.5 px-2 py-2"
           >
             {APP_TABS.map((tab, index) => {
               const active = activeView === tab.id;
@@ -213,178 +414,236 @@ export default function App() {
                   onClick={() => handleViewChange(tab.id)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
                   className={[
-                    "rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                    "flex h-8 w-full items-center gap-2.5 rounded-r-md border-l-2 px-2.5 text-[13px] font-medium transition-colors",
                     active
-                      ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                      : "border border-transparent text-neutral-400 hover:text-neutral-200",
+                      ? "border-l-[#10b981] bg-[#10b981]/[0.10] text-emerald-300"
+                      : "border-l-transparent text-[#8b92a1] hover:bg-white/[0.03] hover:text-[#eceef2]",
                   ].join(" ")}
                 >
-                  {tab.label}
+                  {tab.id === "scanner" ? <ScannerNavIcon /> : <VaultNavIcon />}
+                  <span>{tab.label}</span>
                 </button>
               );
             })}
+          </nav>
+
+          <div className="flex min-h-0 flex-1 flex-col border-t border-[#22252d]">
+            <ScopeSelector
+              roots={roots}
+              selectedRoots={selectedRoots}
+              homeDir={homeDir}
+              isLoading={isLoadingRoots}
+              error={rootsError}
+              onToggleRoot={handleToggleRoot}
+              onAddRoot={handleAddRoot}
+              onRemoveRoot={handleRemoveRoot}
+            />
           </div>
+        </aside>
 
-          <ScanStatus
-            isScanning={isScanning}
-            count={findings.length}
-            total={scanTotal}
-          />
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-5xl space-y-4 px-5 py-5">
-        {pendingMetadata.length > 0 && (
-          <div
-            role="alert"
-            className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
-          >
-            <p className="font-semibold">
-              Vault metadata needs retry ({pendingMetadata.length})
-            </p>
-            <div className="space-y-2">
-              {pendingMetadata.map((item) => {
-                const key = pendingMetaKey(item.meta);
-                const retrying = retryingMetaKeys.has(key);
-                return (
-                  <div
-                    key={key}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-neutral-950/40 px-3 py-2"
-                  >
-                    <p className="min-w-0 flex-1 break-words text-amber-100/90">
-                      <code className="mr-1.5 font-mono text-amber-200">
-                        keyring://{item.meta.service}/{item.meta.account}
-                      </code>
-                      {item.warning}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void handleRetryVaultMeta(item.meta)}
-                      disabled={retrying}
-                      className="shrink-0 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {retrying ? "Retrying…" : "Retry saving metadata"}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        <div
-          id="panel-scanner"
-          role="tabpanel"
-          aria-labelledby="tab-scanner"
-          hidden={activeView !== "scanner"}
-          className="space-y-4"
-        >
-          <ScopeSelector isScanning={isScanning} onScan={handleScan} />
-
-          {error && (
+        {/* Center Pane */}
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#0e0f12]">
+          {pendingMetadata.length > 0 && (
             <div
               role="alert"
-              className="flex items-start justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
+              className="shrink-0 space-y-1.5 border-b border-amber-500/35 bg-amber-500/[0.08] px-3.5 py-2 text-[11.5px] text-amber-200"
             >
-              <p className="break-words">
-                <span className="font-semibold">Scan failed.</span> {error}
+              <p className="font-semibold">
+                Vault metadata needs retry ({pendingMetadata.length})
               </p>
-              <button
-                type="button"
-                onClick={() => setError(null)}
-                className="shrink-0 rounded px-2 py-0.5 text-red-200 transition-colors hover:bg-red-500/20"
-              >
-                Dismiss
-              </button>
+              <div className="space-y-1.5">
+                {pendingMetadata.map((item) => {
+                  const key = pendingMetaKey(item.meta);
+                  const retrying = retryingMetaKeys.has(key);
+                  return (
+                    <div
+                      key={key}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/25 bg-[#0e0f12]/50 px-2.5 py-1.5"
+                    >
+                      <p className="min-w-0 flex-1 break-words text-amber-100/90">
+                        <code className="mr-1.5 select-text font-mono text-amber-200">
+                          keyring://{item.meta.service}/{item.meta.account}
+                        </code>
+                        {item.warning}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleRetryVaultMeta(item.meta)}
+                        disabled={retrying}
+                        className="h-6 shrink-0 rounded border border-amber-400/45 bg-amber-500/15 px-2 text-[11px] font-medium text-amber-100 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {retrying ? "Retrying…" : "Retry saving metadata"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
-          <FindingsList
-            findings={findings}
-            isScanning={isScanning}
-            onFix={handleFix}
+          <div
+            id="panel-scanner"
+            role="tabpanel"
+            aria-labelledby="tab-scanner"
+            hidden={activeView !== "scanner"}
+            className={
+              activeView === "scanner"
+                ? "flex min-h-0 flex-1 flex-col"
+                : "hidden"
+            }
+          >
+            {error && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-center justify-between gap-3 border-b border-red-500/35 bg-red-500/[0.08] px-3.5 py-2 text-[12px] text-red-300"
+              >
+                <p className="min-w-0 flex-1 break-words">
+                  <span className="font-semibold">Scan failed.</span> {error}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  className="shrink-0 rounded px-2 py-0.5 text-[11px] text-red-200 transition-colors hover:bg-red-500/20"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            <FindingsList
+              findings={findings}
+              filteredFindings={filteredFindings}
+              counts={counts}
+              snoozedCount={snoozedCount}
+              severityFilter={severityFilter}
+              onSeverityFilterChange={setSeverityFilter}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              showSnoozed={showSnoozed}
+              onToggleShowSnoozed={() => setShowSnoozed((current) => !current)}
+              selectedFindingId={selectedFinding?.id ?? null}
+              onSelectFinding={handleSelectFinding}
+              isScanning={isScanning}
+              canScan={canScan}
+              onScan={() => void handleScan(activeRoots)}
+              roots={roots}
+              homeDir={homeDir}
+            />
+          </div>
+
+          <div
+            id="panel-vault"
+            role="tabpanel"
+            aria-labelledby="tab-vault"
+            hidden={activeView !== "vault"}
+            className={
+              activeView === "vault" ? "flex min-h-0 flex-1 flex-col" : "hidden"
+            }
+          >
+            {activeView === "vault" && (
+              <VaultManager refreshToken={vaultRefreshToken} />
+            )}
+          </div>
+        </main>
+
+        {/* Right Docked Inspector Pane (Scanner view) */}
+        {activeView === "scanner" && (
+          <FixDrawer
+            key={selectedFinding?.id ?? "empty"}
+            finding={selectedFinding}
+            onClose={handleCloseDrawer}
+            onResolved={handleResolved}
             onSnoozed={handleSnoozed}
+            onPendingVaultMeta={handlePendingVaultMeta}
+            pendingMetadata={pendingMetadata}
+            retryingMetaKeys={retryingMetaKeys}
+            onRetryVaultMeta={handleRetryVaultMeta}
           />
+        )}
+      </div>
 
-          <p className="pb-2 text-center text-[11px] text-neutral-600">
-            akv keeps secrets on this machine. Findings store only masked
-            previews and SHA-256 fingerprints.
-          </p>
-        </div>
-
-        <div
-          id="panel-vault"
-          role="tabpanel"
-          aria-labelledby="tab-vault"
-          hidden={activeView !== "vault"}
-        >
-          {activeView === "vault" && (
-            <VaultManager refreshToken={vaultRefreshToken} />
+      {/* Bottom Status Bar (24px) */}
+      <footer className="flex h-6 shrink-0 items-center justify-between border-t border-[#22252d] bg-[#0e0f12] px-3 text-[11px] text-[#7c8496]">
+        <div className="flex items-center gap-2">
+          {isScanning ? (
+            <>
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#10b981]" />
+              <span className="text-emerald-300">
+                Scanning… ({findings.length} found)
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="h-1.5 w-1.5 rounded-full bg-[#10b981]" />
+              <span>Keyring: Connected</span>
+            </>
           )}
         </div>
-      </main>
-
-      <FixDrawer
-        key={selectedFinding?.id ?? "closed"}
-        finding={selectedFinding}
-        onClose={handleCloseDrawer}
-        onResolved={handleResolved}
-        onPendingVaultMeta={handlePendingVaultMeta}
-        pendingMetadata={pendingMetadata}
-        retryingMetaKeys={retryingMetaKeys}
-        onRetryVaultMeta={handleRetryVaultMeta}
-      />
+        <span className="font-mono tabular-nums text-[#666d7d]">
+          {findings.length} finding{findings.length === 1 ? "" : "s"} · akv
+          v0.1.0
+        </span>
+      </footer>
     </div>
   );
 }
 
-interface ScanStatusProps {
-  isScanning: boolean;
-  count: number;
-  total: number | null;
-}
-
-function ScanStatus({ isScanning, count, total }: ScanStatusProps) {
-  if (isScanning) {
-    return (
-      <span className="inline-flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-300">
-        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-        Scanning… {count} found
-      </span>
-    );
-  }
-
-  if (total !== null) {
-    return (
-      <span className="inline-flex items-center gap-2 rounded-full border border-neutral-800 bg-neutral-900 px-3 py-1 text-[11px] text-neutral-400">
-        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-        Scan complete · {total} finding{total === 1 ? "" : "s"}
-      </span>
-    );
-  }
-
+/**
+ * Authkestra geometric `A` mark with its horizontal accent bar in emerald green.
+ */
+function AuthkestraLogo() {
   return (
-    <span className="inline-flex items-center gap-2 rounded-full border border-neutral-800 bg-neutral-900 px-3 py-1 text-[11px] text-neutral-500">
-      <span className="h-1.5 w-1.5 rounded-full bg-neutral-600" />
-      Idle
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-emerald-500/25 bg-[#14161a]">
+      <svg
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+        className="h-[18px] w-[18px]"
+        fill="none"
+      >
+        <path
+          d="M12 3.5L4.5 20.5h3.2L12 10.2l4.3 10.3h3.2L12 3.5Z"
+          fill="#eceef2"
+        />
+        <rect x="7.8" y="14.2" width="8.4" height="2.6" rx="0.6" fill="#10b981" />
+      </svg>
     </span>
   );
 }
 
-function ShieldIcon() {
+function ScannerNavIcon() {
   return (
     <svg
-      viewBox="0 0 24 24"
+      viewBox="0 0 16 16"
       aria-hidden="true"
-      className="h-4 w-4"
+      className="h-4 w-4 shrink-0"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth="1.4"
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      <path d="M12 3 5 6v5c0 4.4 2.9 8 7 10 4.1-2 7-5.6 7-10V6l-7-3Z" />
-      <path d="m9 12 2 2 4-4" />
+      <circle cx="8" cy="8" r="5.5" />
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 8l3.2-3.2" />
+    </svg>
+  );
+}
+
+function VaultNavIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      className="h-4 w-4 shrink-0"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="2.2" y="3" width="11.6" height="10" rx="1.6" />
+      <circle cx="8" cy="8" r="2" />
+      <path d="M10 8h1.5" />
     </svg>
   );
 }
