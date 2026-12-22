@@ -1,6 +1,6 @@
 # akv (Authkestra Vault)
 
-`akv` scans local repositories and agent configs for exposed credentials, moves secrets into the OS keyring, and resolves keyring references in memory when running apps. Raw secret values never touch SQLite, logs, or UI diffs.
+`akv` scans local repositories and agent configs for exposed credentials, moves secrets into the OS keyring, and resolves keyring references in memory when running apps. Raw secret values never enter SQLite, logs, error messages, or keyring migration diffs.
 
 ## What it does
 
@@ -12,13 +12,16 @@
 
 ### Prebuilt releases
 
-Download the installers and CLI archives for your platform from [GitHub Releases](https://github.com/Authkestra/vault/releases). Verify downloads against `SHA256SUMS.txt` before installing:
+Download the installers and CLI archives for your platform from [GitHub Releases](https://github.com/Authkestra/vault/releases). Verify each downloaded file explicitly against `SHA256SUMS.txt` before installing:
 
 ```sh
-sha256sum -c SHA256SUMS.txt --ignore-missing
+# Linux (replace with the downloaded filename)
+grep -E "  akv_0\.1\.0_amd64\.deb$" SHA256SUMS.txt | sha256sum -c -
 # macOS
-shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+grep -E "  akv-v0\.1\.0-aarch64-apple-darwin\.tar\.gz$" SHA256SUMS.txt | shasum -a 256 -c -
 ```
+
+Confirm the command prints `<filename>: OK` for every file you downloaded. Missing manifest entries cause `sha256sum` / `shasum` to exit non-zero.
 
 **Debian / Ubuntu:**
 
@@ -70,7 +73,7 @@ When no path is passed, `akv scan` scans the current directory (`.`). Output con
 
 ### 2. Migrate a secret to the OS keyring
 
-Select a finding in **Scanner** to open the right inspector, then choose **Move to OS keyring**. `akv` previews the masked diff, writes a `.bak` backup, stores the value in the OS keyring under service `akv`, and replaces the plaintext assignment with `keyring://akv/<account>`. Private key files are excluded from keyring migration. The same inspector offers `.gitignore` updates and `~/.claude/settings.json` `permissions.deny` rules.
+Select a finding in **Scanner** to open the right inspector, then choose **Move to OS keyring**. `akv` previews the masked diff, writes a `.bak` backup, stores the value in the OS keyring under service `akv`, and replaces the plaintext assignment with `keyring://akv/<account>`. The `.bak` backup retains the original plaintext file; delete it or move it outside the repository after confirming the migration, especially before committing. Private key files are excluded from keyring migration. The same inspector offers `.gitignore` updates and `~/.claude/settings.json` `permissions.deny` rules.
 
 From a terminal, store an entry directly (reads from a hidden prompt or piped stdin):
 
@@ -95,6 +98,8 @@ akv delete OPENAI_API_KEY
 akv delete STRIPE_KEY --service custom
 ```
 
+`akv delete` removes only the OS keyring entry and does not update the desktop app's SQLite metadata table. Entries tracked in Vault stay listed there until deleted from the Vault tab.
+
 ### 4. Run apps with `akv run`
 
 Replace plaintext values in `.env` with keyring references:
@@ -111,14 +116,15 @@ akv run -- npm run dev
 akv run --env-file .env.local -- python app.py
 ```
 
-`akv run` loads `./.env` (or `--env-file`) over the current environment, resolves `keyring://<service>/<account>` and `akv://<service>/<account>` entries in memory, and spawns the child process. Missing or malformed entries fail before launch with the variable name, service, and account without printing any resolved values.
+`akv run` loads `./.env` (or `--env-file`) over the current environment, resolves `keyring://<service>/<account>` and `akv://<service>/<account>` entries in memory, and spawns the child process. Missing entries fail before launch with the variable name, service, and account; malformed references report the variable name and expected URI format. Neither error prints any resolved values.
 
 ## Security invariant
 
-Raw secret values never enter SQLite, logs, error messages, or UI diffs.
+Raw secret values never enter SQLite, logs, error messages, or keyring migration diffs.
 
 - Findings record only a SHA-256 fingerprint and a masked preview.
 - Keyring migration diffs in the inspector are built strictly from `finding.masked_preview` and the target `keyring://` URI.
+- Previews for `.gitignore` and `~/.claude/settings.json` edits display the target file's existing contents so you can inspect the exact patch before applying it.
 - The frontend is bundled inside the desktop binary and makes no outbound network requests. There is no telemetry or cloud sync.
 
 Local metadata lives in `<data_local_dir>/authkestra-vault/vault.db` across two tables:
