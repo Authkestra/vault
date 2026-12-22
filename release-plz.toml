@@ -27,6 +27,7 @@ git_release_enable = false
 name = "authkestra-vault-desktop"
 version_group = "akv"
 publish = false
+semver_check = false
 changelog_update = false
 git_tag_enable = false
 git_release_enable = false
