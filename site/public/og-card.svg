@@ -1,0 +1,51 @@
+<svg width="1200" height="630" viewBox="0 0 1200 630" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1200" height="630" fill="#0e0f12" />
+  <defs>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#22252d" stroke-width="1" stroke-opacity="0.55" />
+    </pattern>
+  </defs>
+  <rect width="1200" height="630" fill="url(#grid)" />
+
+  <!-- Outer hairline frame -->
+  <rect x="36" y="36" width="1128" height="558" rx="12" fill="#0e0f12" fill-opacity="0.88" stroke="#22252d" stroke-width="1.5" />
+
+  <!-- Top pane header divider -->
+  <line x1="36" y1="120" x2="1164" y2="120" stroke="#22252d" stroke-width="1.5" />
+
+  <!-- Brand mark & wordmark -->
+  <g transform="translate(84, 58)">
+    <rect width="42" height="42" rx="8" fill="#14161a" stroke="#22252d" stroke-width="1" />
+    <path d="M21 7.5 34.5 21 21 34.5 7.5 21 21 7.5Z" fill="#10b981" />
+    <circle cx="21" cy="18.8" r="3.7" fill="#0e0f12" />
+    <path d="M18.7 20.6h4.6l.5 7.4h-5.6l.5-7.4Z" fill="#0e0f12" />
+    <text x="58" y="29" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#f3f4f6" letter-spacing="-0.02em">akv</text>
+    <text x="116" y="28" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="19" font-weight="400" fill="#8b92a1">Authkestra Vault</text>
+  </g>
+
+  <!-- Right header domain -->
+  <text x="1116" y="86" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="16" font-weight="500" fill="#34d399">akv.authkestra.com</text>
+
+  <!-- Main headline -->
+  <text x="84" y="242" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="52" font-weight="600" fill="#f3f4f6" letter-spacing="-0.03em">
+    Get plaintext secrets out of
+  </text>
+  <text x="84" y="308" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="52" font-weight="600" fill="#f3f4f6" letter-spacing="-0.03em">
+    your repos and agent configs.
+  </text>
+
+  <!-- Supporting line -->
+  <text x="84" y="370" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="22" font-weight="400" fill="#8b92a1">
+    Local-first scanner, OS keyring vault, and in-memory env runner.
+  </text>
+
+  <!-- Diff strip -->
+  <g transform="translate(84, 424)">
+    <rect width="1032" height="104" rx="8" fill="#14161a" stroke="#22252d" stroke-width="1.5" />
+    <line x1="0" y1="52" x2="1032" y2="52" stroke="#22252d" stroke-width="1" />
+    <text x="24" y="33" font-family="JetBrains Mono, ui-monospace, monospace" font-size="18" fill="#fca5a5">- OPENAI_API_KEY=sk-proj-...9f2a</text>
+    <text x="24" y="84" font-family="JetBrains Mono, ui-monospace, monospace" font-size="18" fill="#34d399">+ OPENAI_API_KEY=keyring://akv/OPENAI_API_KEY</text>
+    <text x="1008" y="33" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14" fill="#646b7a">.env</text>
+    <text x="1008" y="84" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14" fill="#646b7a">OS keyring</text>
+  </g>
+</svg>

@@ -1,0 +1,8 @@
+# robots.txt for https://akv.authkestra.com
+User-agent: *
+Allow: /
+
+Sitemap: https://akv.authkestra.com/sitemap.xml
+
+# Machine-readable overview for AI coding assistants
+# llms.txt: https://akv.authkestra.com/llms.txt
