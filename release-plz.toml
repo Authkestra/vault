@@ -1,0 +1,31 @@
+[workspace]
+changelog_update = true
+git_release_enable = true
+publish = false
+pr_labels = ["release"]
+
+[[package]]
+name = "akv-cli"
+version_group = "akv"
+changelog_path = "CHANGELOG.md"
+changelog_include = ["authkestra-vault-core", "authkestra-vault-desktop"]
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+git_release_name = "Authkestra Vault v{{ version }}"
+git_release_draft = true
+
+[[package]]
+name = "authkestra-vault-core"
+version_group = "akv"
+changelog_update = false
+git_tag_enable = false
+git_release_enable = false
+
+[[package]]
+name = "authkestra-vault-desktop"
+version_group = "akv"
+publish = false
+changelog_update = false
+git_tag_enable = false
+git_release_enable = false
