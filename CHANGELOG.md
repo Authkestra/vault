@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/Authkestra/vault/compare/v0.1.1...v0.1.2) - 2026-12-22
+
+### Fixed
+
+- *(ci)* trigger release workflow from release-plz, sync Tauri version, and auto-publish ([#9](https://github.com/Authkestra/vault/pull/9))
+
 ## [0.1.1](https://github.com/Authkestra/vault/compare/v0.1.0...v0.1.1) - 2026-12-22
 
 ### Other
