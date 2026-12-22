@@ -705,22 +705,26 @@ export default function App() {
 }
 
 /**
- * Authkestra geometric `A` mark with its horizontal accent bar in emerald green.
+ * akv emerald diamond keyhole mark.
  */
 function AuthkestraLogo() {
   return (
     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-emerald-500/25 bg-[#14161a]">
       <svg
-        viewBox="0 0 24 24"
+        viewBox="0 0 32 32"
         aria-hidden="true"
         className="h-[18px] w-[18px]"
         fill="none"
       >
         <path
-          d="M12 3.5L4.5 20.5h3.2L12 10.2l4.3 10.3h3.2L12 3.5Z"
-          fill="#eceef2"
+          d="M16 3.5 28.5 16 16 28.5 3.5 16 16 3.5Z"
+          fill="#10b981"
         />
-        <rect x="7.8" y="14.2" width="8.4" height="2.6" rx="0.6" fill="#10b981" />
+        <circle cx="16" cy="14.2" r="3.2" fill="#0e0f12" />
+        <path
+          d="M14.1 15.8h3.8l.4 6.5h-4.6l.4-6.5Z"
+          fill="#0e0f12"
+        />
       </svg>
     </span>
   );

@@ -1,0 +1,630 @@
+---
+import Icon from './Icon.astro';
+
+const scenarios = [
+  {
+    id: 'env',
+    label: '.env',
+    path: '~/projects/acme-api/.env',
+    findingKey: 'OPENAI_API_KEY',
+    severity: 'High',
+    severityClass: 'high',
+    flag: 'git-tracked',
+    rule: 'openai-key',
+    actionLabel: 'Move to OS keyring',
+    revertLabel: 'Show original',
+    backupNote: 'Writes .env.bak before replacing the line. Private key files are excluded from keyring migration.',
+    beforeLines: [
+      { n: '1', t: 'NODE_ENV=development', kind: 'ctx' },
+      { n: '2', t: 'PORT=3000', kind: 'ctx' },
+      { n: '3', t: 'OPENAI_API_KEY=sk-proj-...9f2a', kind: 'del' },
+      { n: '4', t: 'LOG_LEVEL=info', kind: 'ctx' },
+    ],
+    afterLines: [
+      { n: '1', t: 'NODE_ENV=development', kind: 'ctx' },
+      { n: '2', t: 'PORT=3000', kind: 'ctx' },
+      { n: '3', t: 'OPENAI_API_KEY=keyring://akv/OPENAI_API_KEY', kind: 'add' },
+      { n: '4', t: 'LOG_LEVEL=info', kind: 'ctx' },
+    ],
+    beforeDb: {
+      table: 'findings_state',
+      rows: [
+        { k: 'fingerprint', v: 'a3f92c1b...49f2a' },
+        { k: 'file_path', v: '~/projects/acme-api/.env' },
+        { k: 'snoozed', v: '0' },
+        { k: 'updated_at', v: '2026-12-22T10:42:00Z' },
+      ],
+      note: 'SHA-256 fingerprint only. No raw secret column exists in SQLite.',
+    },
+    afterDb: {
+      table: 'vault_secrets',
+      rows: [
+        { k: 'service', v: 'akv' },
+        { k: 'account', v: 'OPENAI_API_KEY' },
+        { k: 'description', v: 'Migrated from .env' },
+        { k: 'source_file', v: '~/projects/acme-api/.env' },
+        { k: 'updated_at', v: '2026-12-22T10:42:00Z' },
+      ],
+      note: 'Secret value stored inside the OS keyring (Secret Service / Keychain / Credential Manager).',
+    },
+  },
+  {
+    id: 'mcp',
+    label: '.mcp.json',
+    path: '~/projects/acme-api/.mcp.json',
+    findingKey: 'ANTHROPIC_API_KEY',
+    severity: 'High',
+    severityClass: 'high',
+    flag: 'agent config',
+    rule: 'anthropic-key',
+    actionLabel: 'Move to OS keyring',
+    revertLabel: 'Show original',
+    backupNote: 'Writes .mcp.json.bak before updating the entry. Launch your MCP server through akv run to resolve it in memory.',
+    beforeLines: [
+      { n: '5', t: '  "mcpServers": {', kind: 'ctx' },
+      { n: '6', t: '    "docs": {', kind: 'ctx' },
+      { n: '7', t: '      "env": {', kind: 'ctx' },
+      { n: '8', t: '        "ANTHROPIC_API_KEY": "sk-ant-...4c1e"', kind: 'del' },
+      { n: '9', t: '      }', kind: 'ctx' },
+    ],
+    afterLines: [
+      { n: '5', t: '  "mcpServers": {', kind: 'ctx' },
+      { n: '6', t: '    "docs": {', kind: 'ctx' },
+      { n: '7', t: '      "env": {', kind: 'ctx' },
+      { n: '8', t: '        "ANTHROPIC_API_KEY": "keyring://akv/ANTHROPIC_API_KEY"', kind: 'add' },
+      { n: '9', t: '      }', kind: 'ctx' },
+    ],
+    beforeDb: {
+      table: 'findings_state',
+      rows: [
+        { k: 'fingerprint', v: '71e0a4d9...3f4c1e' },
+        { k: 'file_path', v: '~/projects/acme-api/.mcp.json' },
+        { k: 'snoozed', v: '0' },
+        { k: 'updated_at', v: '2026-12-22T10:42:00Z' },
+      ],
+      note: 'Raw key never leaves memory during diff preview or storage.',
+    },
+    afterDb: {
+      table: 'vault_secrets',
+      rows: [
+        { k: 'service', v: 'akv' },
+        { k: 'account', v: 'ANTHROPIC_API_KEY' },
+        { k: 'description', v: 'Migrated from .mcp.json' },
+        { k: 'source_file', v: '~/projects/acme-api/.mcp.json' },
+        { k: 'updated_at', v: '2026-12-22T10:42:00Z' },
+      ],
+      note: 'Metadata only in vault.db. Migrated key is stored in the OS keyring; protect or remove .mcp.json.bak after verifying, as the backup retains the original plaintext.',
+    },
+  },
+  {
+    id: 'claude',
+    label: '.claude/settings.json',
+    path: '~/.claude/settings.json',
+    findingKey: 'Read(.env)',
+    severity: 'Medium',
+    severityClass: 'medium',
+    flag: 'unprotected .env',
+    rule: 'exposed-env',
+    actionLabel: 'Add deny rule',
+    revertLabel: 'Show original',
+    backupNote: 'Previews the exact existing settings.json patch and writes a .bak backup before saving.',
+    beforeLines: [
+      { n: '1', t: '{', kind: 'ctx' },
+      { n: '2', t: '  "permissions": {', kind: 'ctx' },
+      { n: '3', t: '    "deny": []', kind: 'del' },
+      { n: '4', t: '  }', kind: 'ctx' },
+      { n: '5', t: '}', kind: 'ctx' },
+    ],
+    afterLines: [
+      { n: '1', t: '{', kind: 'ctx' },
+      { n: '2', t: '  "permissions": {', kind: 'ctx' },
+      { n: '3', t: '    "deny": [', kind: 'add' },
+      { n: '4', t: '      "Read(.env)"', kind: 'add' },
+      { n: '5', t: '    ]', kind: 'add' },
+    ],
+    beforeDb: {
+      table: 'findings_state',
+      rows: [
+        { k: 'fingerprint', v: 'c8b2f109...c07b8d' },
+        { k: 'file_path', v: '~/projects/acme-api/.env' },
+        { k: 'snoozed', v: '0' },
+        { k: 'updated_at', v: '2026-12-22T10:42:00Z' },
+      ],
+      note: 'Without a deny rule, coding agents can read plaintext .env files into model context.',
+    },
+    afterDb: {
+      table: 'findings_state',
+      rows: [
+        { k: 'fingerprint', v: 'c8b2f109...c07b8d' },
+        { k: 'file_path', v: '~/projects/acme-api/.env' },
+        { k: 'snoozed', v: '0' },
+        { k: 'updated_at', v: '2026-12-22T10:42:00Z' },
+      ],
+      note: '~/.claude/settings.json now blocks Read(.env). Original file backed up to .bak.',
+    },
+  },
+];
+---
+<section id="inspector" class="inspector-section" aria-labelledby="inspector-heading">
+  <div class="container">
+    <div class="section-head">
+      <h2 id="inspector-heading">See what changes on disk before applying a fix</h2>
+      <p>
+        Every automated fix previews a masked diff first and writes a backup. Toggle any file below to compare the file patch with the exact row written to SQLite.
+      </p>
+    </div>
+
+    <div class="workbench">
+      <div class="tablist" role="tablist" aria-label="Target file examples">
+        {scenarios.map((s, idx) => (
+          <button
+            type="button"
+            role="tab"
+            id={`insp-tab-${s.id}`}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`insp-panel-${s.id}`}
+            tabindex={idx === 0 ? '0' : '-1'}
+            class:list={['tab', { active: idx === 0 }]}
+            data-insp-tab={s.id}
+          >
+            <span class="tab-file">{s.label}</span>
+            <span class:list={['sev-badge', s.severityClass]}>{s.severity}</span>
+          </button>
+        ))}
+      </div>
+
+      {scenarios.map((s, idx) => (
+        <div
+          id={`insp-panel-${s.id}`}
+          role="tabpanel"
+          aria-labelledby={`insp-tab-${s.id}`}
+          hidden={idx !== 0}
+          class="panel"
+          data-state="before"
+          data-insp-panel={s.id}
+        >
+          <div class="pane pane-file">
+            <div class="pane-head">
+              <div class="pane-title">
+                <code class="path">{s.path}</code>
+                <span class="flag">{s.flag}</span>
+              </div>
+              <button
+                type="button"
+                class="apply-btn"
+                data-action-btn
+                data-before-label={s.actionLabel}
+                data-after-label={s.revertLabel}
+                aria-pressed="false"
+              >
+                <span class="btn-label">{s.actionLabel}</span>
+              </button>
+            </div>
+
+            <div class="diff-view view-before" aria-label="Before fix">
+              {s.beforeLines.map((line) => (
+                <div class:list={['diff-line', line.kind]}>
+                  <span class="ln tabular">{line.n}</span>
+                  <span class="sig">{line.kind === 'del' ? '!' : ' '}</span>
+                  <code>{line.t}</code>
+                </div>
+              ))}
+            </div>
+
+            <div class="diff-view view-after" hidden aria-label="After fix">
+              {s.afterLines.map((line) => {
+                const delLine = s.beforeLines.find((b) => b.n === line.n && b.kind === 'del');
+                return (
+                  <>
+                    {delLine && (
+                      <div class="diff-line del">
+                        <span class="ln tabular">{delLine.n}</span>
+                        <span class="sig">-</span>
+                        <code>{delLine.t}</code>
+                      </div>
+                    )}
+                    <div class:list={['diff-line', line.kind]}>
+                      <span class="ln tabular">{line.n}</span>
+                      <span class="sig">{line.kind === 'add' ? '+' : ' '}</span>
+                      <code>{line.t}</code>
+                    </div>
+                  </>
+                );
+              })}
+            </div>
+
+            <p class="pane-note">{s.backupNote}</p>
+          </div>
+
+          <div class="pane pane-db">
+            <div class="pane-head">
+              <div class="pane-title">
+                <Icon name="database" size={14} class="db-icon" />
+                <code class="path">vault.db</code>
+              </div>
+              <span class="db-state-label" data-db-table-before={s.beforeDb.table} data-db-table-after={s.afterDb.table}>
+                {s.beforeDb.table}
+              </span>
+            </div>
+
+            <div class="db-rows view-before">
+              <dl>
+                {s.beforeDb.rows.map((r) => (
+                  <div class="db-row">
+                    <dt>{r.k}</dt>
+                    <dd class="tabular">{r.v}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p class="pane-note">{s.beforeDb.note}</p>
+            </div>
+
+            <div class="db-rows view-after" hidden>
+              <dl>
+                {s.afterDb.rows.map((r) => (
+                  <div class="db-row">
+                    <dt>{r.k}</dt>
+                    <dd class="tabular">{r.v}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p class="pane-note accent-note">{s.afterDb.note}</p>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+</section>
+
+<script>
+  const inspTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-insp-tab]'));
+  const inspPanels = Array.from(document.querySelectorAll<HTMLElement>('[data-insp-panel]'));
+
+  function selectInspTab(index: number, focus = false) {
+    const target = inspTabs[index];
+    if (!target) return;
+    const id = target.dataset.inspTab;
+    inspTabs.forEach((t, i) => {
+      const active = i === index;
+      t.classList.toggle('active', active);
+      t.setAttribute('aria-selected', String(active));
+      t.tabIndex = active ? 0 : -1;
+    });
+    inspPanels.forEach((p) => {
+      p.hidden = p.dataset.inspPanel !== id;
+    });
+    if (focus) target.focus();
+  }
+
+  inspTabs.forEach((tab, idx) => {
+    tab.addEventListener('click', () => selectInspTab(idx));
+    tab.addEventListener('keydown', (e) => {
+      let next: number | null = null;
+      if (e.key === 'ArrowRight') next = (idx + 1) % inspTabs.length;
+      else if (e.key === 'ArrowLeft') next = (idx - 1 + inspTabs.length) % inspTabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = inspTabs.length - 1;
+      if (next !== null) {
+        e.preventDefault();
+        selectInspTab(next, true);
+      }
+    });
+  });
+
+  inspPanels.forEach((panel) => {
+    const btn = panel.querySelector<HTMLButtonElement>('[data-action-btn]');
+    const labelEl = btn?.querySelector<HTMLElement>('.btn-label');
+    const beforeEls = panel.querySelectorAll<HTMLElement>('.view-before');
+    const afterEls = panel.querySelectorAll<HTMLElement>('.view-after');
+    const dbLabel = panel.querySelector<HTMLElement>('.db-state-label');
+
+    btn?.addEventListener('click', () => {
+      const isAfter = panel.dataset.state === 'after';
+      const nextAfter = !isAfter;
+      panel.dataset.state = nextAfter ? 'after' : 'before';
+      btn.setAttribute('aria-pressed', String(nextAfter));
+      btn.classList.toggle('applied', nextAfter);
+      if (labelEl) {
+        labelEl.textContent = nextAfter
+          ? btn.dataset.afterLabel || 'Show original'
+          : btn.dataset.beforeLabel || 'Move to OS keyring';
+      }
+      beforeEls.forEach((el) => { el.hidden = nextAfter; });
+      afterEls.forEach((el) => { el.hidden = !nextAfter; });
+      if (dbLabel) {
+        dbLabel.textContent = nextAfter
+          ? dbLabel.dataset.dbTableAfter || ''
+          : dbLabel.dataset.dbTableBefore || '';
+      }
+    });
+  });
+</script>
+
+<style>
+  .inspector-section {
+    padding: var(--space-20) 0;
+    border-top: 1px solid var(--akv-border);
+  }
+
+  .section-head {
+    max-width: 66ch;
+    margin-bottom: var(--space-10);
+  }
+
+  .section-head h2 {
+    font-size: var(--text-3xl);
+  }
+
+  .section-head p {
+    margin-top: var(--space-3);
+    font-size: var(--text-base);
+    color: var(--akv-text-secondary);
+  }
+
+  .workbench {
+    border: 1px solid var(--akv-border);
+    border-radius: var(--radius-md);
+    background: var(--akv-surface);
+    overflow: hidden;
+  }
+
+  .tablist {
+    display: flex;
+    border-bottom: 1px solid var(--akv-border);
+    background: var(--akv-ground);
+    overflow-x: auto;
+  }
+
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-5);
+    border-right: 1px solid var(--akv-border);
+    border-bottom: 2px solid transparent;
+    font-size: var(--text-xs);
+    font-family: var(--font-mono);
+    color: var(--akv-text-secondary);
+    white-space: nowrap;
+    transition: color var(--duration-fast) var(--ease-out), background var(--duration-fast);
+  }
+
+  .tab:hover {
+    color: var(--akv-text-primary);
+    background: var(--akv-surface);
+  }
+
+  .tab.active {
+    color: var(--akv-text-primary);
+    background: var(--akv-surface);
+    border-bottom-color: var(--akv-accent);
+  }
+
+  .sev-badge {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+  }
+
+  .sev-badge.high {
+    color: var(--akv-high-text);
+    background: var(--akv-high-bg);
+    border-color: var(--akv-high-border);
+  }
+
+  .sev-badge.medium {
+    color: var(--akv-medium-text);
+    background: var(--akv-medium-bg);
+    border-color: var(--akv-medium-border);
+  }
+
+  .panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  }
+
+  .panel[hidden] {
+    display: none;
+  }
+
+  .pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .pane-file {
+    border-right: 1px solid var(--akv-border);
+  }
+
+  .pane-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--akv-border);
+    background: var(--akv-elevated);
+    min-height: 50px;
+    flex-wrap: wrap;
+  }
+
+  .pane-title {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .path {
+    font-size: var(--text-xs);
+    color: var(--akv-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .flag {
+    font-size: 11px;
+    color: var(--akv-text-muted);
+    border: 1px solid var(--akv-border-strong);
+    padding: 1px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  .apply-btn {
+    height: 30px;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--akv-accent-fill);
+    color: #ffffff;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background var(--duration-fast) var(--ease-out);
+  }
+
+  .apply-btn:hover {
+    background: var(--akv-accent-fill-hover);
+  }
+
+  .apply-btn.applied {
+    background: var(--akv-hover);
+    border: 1px solid var(--akv-border-strong);
+    color: var(--akv-text-primary);
+  }
+
+  .diff-view {
+    flex: 1;
+    padding: var(--space-3) 0;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.75;
+    overflow-x: auto;
+  }
+
+  .diff-line {
+    display: grid;
+    grid-template-columns: 34px 20px 1fr;
+    padding: 0 var(--space-4) 0 var(--space-2);
+    white-space: pre;
+    color: var(--akv-text-secondary);
+  }
+
+  .diff-line.del {
+    background: var(--akv-diff-del-bg);
+    color: var(--akv-diff-del-text);
+  }
+
+  .diff-line.add {
+    background: var(--akv-diff-add-bg);
+    color: var(--akv-diff-add-text);
+  }
+
+  .ln {
+    text-align: right;
+    padding-right: var(--space-2);
+    color: var(--akv-text-muted);
+    user-select: none;
+  }
+
+  .sig {
+    text-align: center;
+    user-select: none;
+  }
+
+  .pane-db :global(.db-icon) {
+    color: var(--akv-accent-text);
+    flex-shrink: 0;
+  }
+
+  .db-state-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--akv-accent-text);
+    border: 1px solid var(--akv-accent-border);
+    background: var(--akv-accent-subtle);
+    padding: 2px 7px;
+    border-radius: 4px;
+  }
+
+  .db-rows {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .db-rows[hidden],
+  .diff-view[hidden] {
+    display: none;
+  }
+
+  .db-rows dl {
+    margin: 0;
+    padding: var(--space-2) 0;
+  }
+
+  .db-row {
+    display: grid;
+    grid-template-columns: 110px minmax(0, 1fr);
+    gap: var(--space-3);
+    padding: 6px var(--space-4);
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+    border-bottom: 1px solid rgba(34, 37, 45, 0.55);
+  }
+
+  .db-row:last-child {
+    border-bottom: none;
+  }
+
+  .db-row dt {
+    color: var(--akv-text-muted);
+  }
+
+  .db-row dd {
+    margin: 0;
+    color: var(--akv-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .pane-note {
+    margin: 0;
+    padding: var(--space-3) var(--space-4);
+    border-top: 1px solid var(--akv-border);
+    font-size: var(--text-xs);
+    color: var(--akv-text-muted);
+    background: rgba(14, 15, 18, 0.5);
+  }
+
+  .pane-note.accent-note {
+    color: var(--akv-accent-text);
+  }
+
+  @media (max-width: 900px) {
+    .panel {
+      grid-template-columns: 1fr;
+    }
+    .pane-file {
+      border-right: none;
+      border-bottom: 1px solid var(--akv-border);
+    }
+  }
+
+  @media (max-width: 640px) {
+    .inspector-section {
+      padding: var(--space-16) 0;
+    }
+    .section-head h2 {
+      font-size: var(--text-2xl);
+    }
+    .db-row {
+      grid-template-columns: 96px minmax(0, 1fr);
+    }
+  }
+</style>

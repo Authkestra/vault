@@ -1,0 +1,540 @@
+---
+import Icon from './Icon.astro';
+
+const RELEASES_URL = 'https://github.com/Authkestra/vault/releases';
+
+const platforms = [
+  {
+    id: 'linux',
+    label: 'Linux',
+    summary: 'Desktop installers (.deb, .rpm, .AppImage) and standalone x86_64 CLI archive. The .deb and .rpm packages also install /usr/bin/akv.',
+    artifacts: [
+      { name: 'Debian / Ubuntu (.deb)', match: '.deb', meta: 'Desktop app + /usr/bin/akv + libsecret deps' },
+      { name: 'Fedora / RHEL (.rpm)', match: '.rpm', meta: 'Desktop app + /usr/bin/akv' },
+      { name: 'AppImage (.AppImage)', match: '.AppImage', meta: 'Portable desktop binary' },
+      { name: 'CLI only (.tar.gz)', match: 'x86_64-unknown-linux-gnu.tar.gz', meta: 'akv-v0.1.0-x86_64-unknown-linux-gnu.tar.gz', showAssetName: true },
+    ],
+    verifyLabel: 'Verify and install on Debian / Ubuntu',
+    verifyCmd: `grep -E "  akv_0\\.1\\.0_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./akv_0.1.0_amd64.deb`,
+  },
+  {
+    id: 'macos',
+    label: 'macOS',
+    summary: 'Disk images (.dmg) for Apple Silicon and Intel, plus matching CLI archives backed by macOS Keychain.',
+    artifacts: [
+      { name: 'Apple Silicon (.dmg)', match: 'aarch64.dmg', meta: 'macOS arm64 desktop bundle' },
+      { name: 'Intel (.dmg)', match: 'x64.dmg', meta: 'macOS x86_64 desktop bundle' },
+      { name: 'CLI arm64 (.tar.gz)', match: 'aarch64-apple-darwin.tar.gz', meta: 'akv-v0.1.0-aarch64-apple-darwin.tar.gz', showAssetName: true },
+      { name: 'CLI x86_64 (.tar.gz)', match: 'x86_64-apple-darwin.tar.gz', meta: 'akv-v0.1.0-x86_64-apple-darwin.tar.gz', showAssetName: true },
+    ],
+    verifyLabel: 'Verify on macOS',
+    verifyCmd: `grep -E "  akv-v0\\.1\\.0-aarch64-apple-darwin\\.tar\\.gz$" SHA256SUMS.txt | shasum -a 256 -c -`,
+  },
+  {
+    id: 'windows',
+    label: 'Windows',
+    summary: 'Windows x86_64 installers (.msi and .exe) and standalone CLI zip archive backed by Credential Manager.',
+    artifacts: [
+      { name: 'MSI installer (.msi)', match: '.msi', meta: 'Windows x86_64 desktop installer' },
+      { name: 'EXE setup (.exe)', match: '.exe', meta: 'Windows x86_64 setup executable' },
+      { name: 'CLI x86_64 (.zip)', match: 'x86_64-pc-windows-msvc.zip', meta: 'akv-v0.1.0-x86_64-pc-windows-msvc.zip', showAssetName: true },
+    ],
+    verifyLabel: 'Verify on PowerShell',
+    verifyCmd: `Get-FileHash .\\akv-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
+  },
+  {
+    id: 'source',
+    label: 'From source',
+    summary: 'Requires Rust 1.89+, Node.js 22+, and native Tauri v2 OS libraries (libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, librsvg2-dev, patchelf, libxdo-dev on Debian/Ubuntu).',
+    artifacts: [],
+    verifyLabel: 'Build CLI and run desktop dev mode',
+    verifyCmd: `git clone https://github.com/Authkestra/vault.git && cd vault
+cargo install --path crates/akv-cli --locked
+cd apps/desktop && npm ci && npm run tauri dev`,
+  },
+];
+---
+<section id="download" class="download-section" aria-labelledby="download-heading">
+  <div class="container">
+    <div class="section-head">
+      <h2 id="download-heading">Download akv v0.1.0</h2>
+      <p>
+        Grab the installer for your OS from <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">GitHub Releases</a> and verify its checksum against <code>SHA256SUMS.txt</code> before installing.
+      </p>
+    </div>
+
+    <div class="dl-box">
+      <div class="tablist" role="tablist" aria-label="Download platforms">
+        {platforms.map((p, idx) => (
+          <button
+            type="button"
+            role="tab"
+            id={`dl-tab-${p.id}`}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`dl-panel-${p.id}`}
+            tabindex={idx === 0 ? '0' : '-1'}
+            class:list={['tab', { active: idx === 0 }]}
+            data-dl-tab={p.id}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+
+      {platforms.map((p, idx) => (
+        <div
+          id={`dl-panel-${p.id}`}
+          role="tabpanel"
+          aria-labelledby={`dl-tab-${p.id}`}
+          hidden={idx !== 0}
+          class="panel"
+          data-dl-panel={p.id}
+        >
+          <p class="panel-summary">{p.summary}</p>
+
+          {p.artifacts.length > 0 && (
+            <ul class="artifact-list">
+              {p.artifacts.map((a) => (
+                <li>
+                  <a
+                    href={RELEASES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="artifact-link"
+                    data-asset-match={a.match}
+                    data-show-asset-name={a.showAssetName ? 'true' : undefined}
+                  >
+                    <div>
+                      <strong>{a.name}</strong>
+                      <span data-asset-meta>{a.meta}</span>
+                    </div>
+                    <Icon name="arrow-up-right" size={16} class="arrow" />
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <figure class="verify-box">
+            <div class="verify-bar">
+              <figcaption>{p.verifyLabel}</figcaption>
+              <button type="button" class="copy-btn" data-dl-copy={p.verifyCmd} aria-label={`Copy ${p.verifyLabel}`}>
+                <Icon name="copy" size={13} class="icon-copy" />
+                <Icon name="check" size={13} class="icon-check visually-hidden" />
+                <span class="label">Copy</span>
+              </button>
+            </div>
+            <pre><code data-verify-code>{p.verifyCmd}</code></pre>
+          </figure>
+        </div>
+      ))}
+    </div>
+
+    <div class="license-strip">
+      <div>
+        <strong>Split open-core license</strong>
+        <p>Core library and CLI (<code>crates/authkestra-vault-core</code>, <code>crates/akv-cli</code>): <code>MIT OR Apache-2.0</code>. Desktop app (<code>apps/desktop</code>): <code>FSL-1.1-MIT</code> (each version converts to MIT two years after release).</p>
+      </div>
+      <a href="https://github.com/Authkestra/vault/blob/master/LICENSE.md" target="_blank" rel="noopener noreferrer" class="license-link">
+        Read LICENSE.md
+      </a>
+    </div>
+  </div>
+</section>
+
+<script>
+  const dlTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-dl-tab]'));
+  const dlPanels = Array.from(document.querySelectorAll<HTMLElement>('[data-dl-panel]'));
+
+  function selectDlTab(id: string, focus = false) {
+    const idx = dlTabs.findIndex((t) => t.dataset.dlTab === id);
+    if (idx === -1) return;
+    dlTabs.forEach((t, i) => {
+      const active = i === idx;
+      t.classList.toggle('active', active);
+      t.setAttribute('aria-selected', String(active));
+      t.tabIndex = active ? 0 : -1;
+    });
+    dlPanels.forEach((p) => {
+      p.hidden = p.dataset.dlPanel !== id;
+    });
+    if (focus) dlTabs[idx].focus();
+  }
+
+  dlTabs.forEach((tab, idx) => {
+    tab.addEventListener('click', () => selectDlTab(tab.dataset.dlTab || 'linux'));
+    tab.addEventListener('keydown', (e) => {
+      let next: number | null = null;
+      if (e.key === 'ArrowRight') next = (idx + 1) % dlTabs.length;
+      else if (e.key === 'ArrowLeft') next = (idx - 1 + dlTabs.length) % dlTabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = dlTabs.length - 1;
+      if (next !== null) {
+        e.preventDefault();
+        selectDlTab(dlTabs[next].dataset.dlTab || 'linux', true);
+      }
+    });
+  });
+
+  // Auto-select visitor platform tab
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('mac')) selectDlTab('macos');
+  else if (ua.includes('win')) selectDlTab('windows');
+
+  // Progressively enhance links, heading, filenames, and verify commands once a GitHub Release is published
+  type ReleaseAsset = { name?: string; browser_download_url?: string };
+  const SAFE_ASSET = /^[A-Za-z0-9._-]+$/;
+  const SAFE_TAG = /^v?[0-9A-Za-z._-]+$/;
+  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const FALLBACK_RELEASES_URL = 'https://github.com/Authkestra/vault/releases';
+
+  function setVerifyCmd(platformId: string, cmd: string) {
+    const panel = document.querySelector<HTMLElement>(`[data-dl-panel="${platformId}"]`);
+    if (!panel) return;
+    const code = panel.querySelector<HTMLElement>('[data-verify-code]');
+    const copyBtn = panel.querySelector<HTMLButtonElement>('[data-dl-copy]');
+    if (code) code.textContent = cmd;
+    if (copyBtn) copyBtn.dataset.dlCopy = cmd;
+  }
+
+  function findSafeAsset(assets: ReleaseAsset[], suffix: string): ReleaseAsset | undefined {
+    return assets.find(
+      (item) =>
+        typeof item.name === 'string' &&
+        SAFE_ASSET.test(item.name) &&
+        item.name.endsWith(suffix) &&
+        typeof item.browser_download_url === 'string' &&
+        item.browser_download_url.length > 0,
+    );
+  }
+
+  fetch('https://api.github.com/repos/Authkestra/vault/releases/latest', {
+    headers: { Accept: 'application/vnd.github+json' },
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((release) => {
+      if (!release || !Array.isArray(release.assets)) return;
+      const assets = release.assets as ReleaseAsset[];
+      const releaseUrl =
+        typeof release.html_url === 'string' && release.html_url.length > 0
+          ? release.html_url
+          : FALLBACK_RELEASES_URL;
+
+      if (typeof release.tag_name === 'string' && SAFE_TAG.test(release.tag_name)) {
+        const heading = document.getElementById('download-heading');
+        if (heading) heading.textContent = `Download akv ${release.tag_name}`;
+      }
+
+      document.querySelectorAll<HTMLAnchorElement>('[data-asset-match]').forEach((link) => {
+        const needle = link.dataset.assetMatch;
+        if (!needle) return;
+        const asset = findSafeAsset(assets, needle);
+        if (asset && asset.browser_download_url && asset.name) {
+          link.href = asset.browser_download_url;
+          if (link.dataset.showAssetName === 'true') {
+            const meta = link.querySelector<HTMLElement>('[data-asset-meta]');
+            if (meta) meta.textContent = asset.name;
+          }
+        } else {
+          link.href = releaseUrl;
+        }
+      });
+
+      const linuxDeb = findSafeAsset(assets, '.deb');
+      if (linuxDeb?.name) {
+        setVerifyCmd(
+          'linux',
+          `grep -E "  ${escapeRegex(linuxDeb.name)}$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./${linuxDeb.name}`,
+        );
+      }
+
+      const macCli = findSafeAsset(assets, 'aarch64-apple-darwin.tar.gz');
+      if (macCli?.name) {
+        setVerifyCmd(
+          'macos',
+          `grep -E "  ${escapeRegex(macCli.name)}$" SHA256SUMS.txt | shasum -a 256 -c -`,
+        );
+      }
+
+      const winCli = findSafeAsset(assets, 'x86_64-pc-windows-msvc.zip');
+      if (winCli?.name) {
+        setVerifyCmd('windows', `Get-FileHash .\\${winCli.name} -Algorithm SHA256`);
+      }
+    })
+    .catch(() => {
+      // Keep default GitHub Releases fallback silently.
+    });
+
+  // Copy buttons
+  document.querySelectorAll<HTMLButtonElement>('#download [data-dl-copy]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const value = btn.dataset.dlCopy;
+      if (!value) return;
+      try {
+        await navigator.clipboard.writeText(value);
+        const copyIcon = btn.querySelector('.icon-copy');
+        const checkIcon = btn.querySelector('.icon-check');
+        const label = btn.querySelector('.label');
+        copyIcon?.classList.add('visually-hidden');
+        checkIcon?.classList.remove('visually-hidden');
+        if (label) label.textContent = 'Copied';
+        setTimeout(() => {
+          copyIcon?.classList.remove('visually-hidden');
+          checkIcon?.classList.add('visually-hidden');
+          if (label) label.textContent = 'Copy';
+        }, 1800);
+      } catch (err) {
+        console.error('Copy failed', err);
+      }
+    });
+  });
+</script>
+
+<style>
+  .download-section {
+    padding: var(--space-20) 0;
+    border-top: 1px solid var(--akv-border);
+  }
+
+  .section-head {
+    max-width: 64ch;
+    margin-bottom: var(--space-10);
+  }
+
+  .section-head h2 {
+    font-size: var(--text-3xl);
+  }
+
+  .section-head p {
+    margin-top: var(--space-3);
+    font-size: var(--text-base);
+    color: var(--akv-text-secondary);
+  }
+
+  .section-head a {
+    color: var(--akv-accent-text);
+  }
+
+  .section-head a:hover {
+    text-decoration: underline;
+  }
+
+  .section-head code {
+    font-size: 0.9em;
+    color: var(--akv-text-primary);
+    background: var(--akv-elevated);
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--akv-border);
+  }
+
+  .dl-box {
+    border: 1px solid var(--akv-border);
+    border-radius: var(--radius-md);
+    background: var(--akv-surface);
+    overflow: hidden;
+  }
+
+  .tablist {
+    display: flex;
+    border-bottom: 1px solid var(--akv-border);
+    background: var(--akv-ground);
+    overflow-x: auto;
+  }
+
+  .tab {
+    padding: var(--space-3) var(--space-6);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--akv-text-secondary);
+    border-right: 1px solid var(--akv-border);
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+    transition: color var(--duration-fast), background var(--duration-fast);
+  }
+
+  .tab:hover {
+    color: var(--akv-text-primary);
+    background: var(--akv-surface);
+  }
+
+  .tab.active {
+    color: var(--akv-text-primary);
+    background: var(--akv-surface);
+    border-bottom-color: var(--akv-accent);
+  }
+
+  .panel {
+    padding: var(--space-6) var(--space-8);
+  }
+
+  .panel[hidden] {
+    display: none;
+  }
+
+  .panel-summary {
+    font-size: var(--text-sm);
+    color: var(--akv-text-secondary);
+    max-width: 72ch;
+    margin-bottom: var(--space-6);
+  }
+
+  .artifact-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+    margin-bottom: var(--space-6);
+  }
+
+  .artifact-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-4);
+    border: 1px solid var(--akv-border);
+    border-radius: var(--radius-sm);
+    background: var(--akv-ground);
+    transition: border-color var(--duration-fast), background var(--duration-fast);
+  }
+
+  .artifact-link:hover {
+    border-color: var(--akv-accent-border);
+    background: var(--akv-elevated);
+  }
+
+  .artifact-link strong {
+    display: block;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--akv-text-primary);
+  }
+
+  .artifact-link span {
+    display: block;
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--akv-text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .artifact-link :global(.arrow) {
+    color: var(--akv-accent-text);
+    flex-shrink: 0;
+  }
+
+  .verify-box {
+    margin: 0;
+    border: 1px solid var(--akv-border);
+    border-radius: var(--radius-sm);
+    background: var(--akv-ground);
+    overflow: hidden;
+  }
+
+  .verify-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    background: var(--akv-elevated);
+    border-bottom: 1px solid var(--akv-border);
+  }
+
+  figcaption {
+    font-size: var(--text-xs);
+    color: var(--akv-text-secondary);
+  }
+
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--akv-border-strong);
+    background: var(--akv-surface);
+    color: var(--akv-text-secondary);
+    font-size: 11px;
+    flex-shrink: 0;
+    transition: color var(--duration-fast), border-color var(--duration-fast);
+  }
+
+  .copy-btn:hover {
+    color: var(--akv-text-primary);
+    border-color: var(--akv-accent-border);
+  }
+
+  .copy-btn :global(.icon-check) {
+    color: var(--akv-accent-text);
+  }
+
+  pre {
+    margin: 0;
+    padding: var(--space-4);
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: var(--akv-text-primary);
+    overflow-x: auto;
+  }
+
+  .license-strip {
+    margin-top: var(--space-6);
+    padding: var(--space-5) var(--space-6);
+    border: 1px solid var(--akv-border);
+    border-radius: var(--radius-md);
+    background: var(--akv-surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-6);
+    flex-wrap: wrap;
+  }
+
+  .license-strip strong {
+    font-size: var(--text-sm);
+    color: var(--akv-text-primary);
+  }
+
+  .license-strip p {
+    margin-top: 4px;
+    font-size: var(--text-xs);
+    color: var(--akv-text-secondary);
+    max-width: 72ch;
+  }
+
+  .license-strip code {
+    color: var(--akv-text-primary);
+    font-size: 0.95em;
+  }
+
+  .license-link {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--akv-accent-text);
+    white-space: nowrap;
+  }
+
+  .license-link:hover {
+    text-decoration: underline;
+  }
+
+  @media (max-width: 780px) {
+    .artifact-list {
+      grid-template-columns: 1fr;
+    }
+    .panel {
+      padding: var(--space-5) var(--space-4);
+    }
+  }
+
+  @media (max-width: 640px) {
+    .download-section {
+      padding: var(--space-16) 0;
+    }
+    .section-head h2 {
+      font-size: var(--text-2xl);
+    }
+  }
+</style>
