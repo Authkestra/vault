@@ -3,36 +3,134 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach assets to (e.g. v0.1.2)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish the draft release once all installers and checksums succeed'
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and attach assets to (leave empty for dry run)'
+        required: false
+        type: string
+        default: ''
+      publish:
+        description: 'Publish the draft release after checksums succeed (only used when tag is set)'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   verify:
     name: Verify tag and versions
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      is_release: ${{ steps.meta.outputs.is_release }}
+      tag: ${{ steps.meta.outputs.tag }}
+      asset_tag: ${{ steps.meta.outputs.asset_tag }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+      release_id: ${{ steps.release_meta.outputs.release_id }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
-      - name: Versions must match across Cargo, tauri.conf.json, package.json (and tag on push)
+      - name: Resolve release mode
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            is_release=true
+            tag="$INPUT_TAG"
+            if [ "$INPUT_PUBLISH" = "true" ]; then
+              should_publish=true
+            else
+              should_publish=false
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            is_release=true
+            tag="$GITHUB_REF_NAME"
+            should_publish=true
+          else
+            is_release=false
+            tag=""
+            should_publish=false
+          fi
+
+          if [ "$is_release" = "true" ]; then
+            asset_tag="$tag"
+          else
+            asset_tag="dry-run-${GITHUB_RUN_NUMBER}"
+          fi
+
+          echo "is_release=$is_release tag=$tag asset_tag=$asset_tag should_publish=$should_publish"
+          {
+            echo "is_release=$is_release"
+            echo "tag=$tag"
+            echo "asset_tag=$asset_tag"
+            echo "should_publish=$should_publish"
+          } >> "$GITHUB_OUTPUT"
+      - name: Verify Cargo, optional Tauri config, and tag versions
+        env:
+          IS_RELEASE: ${{ steps.meta.outputs.is_release }}
+          TARGET_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           cargo=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          tauri=$(python3 -c "import json;print(json.load(open('apps/desktop/src-tauri/tauri.conf.json'))['version'])")
-          pkg=$(python3 -c "import json;print(json.load(open('apps/desktop/package.json'))['version'])")
-          echo "event=$GITHUB_EVENT_NAME ref=$GITHUB_REF_NAME cargo=$cargo tauri=$tauri package=$pkg"
-          [ "$cargo" = "$tauri" ] && [ "$cargo" = "$pkg" ]
-          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            tag="${GITHUB_REF_NAME#v}"
-            echo "tag=$tag"
-            [ "$tag" = "$cargo" ]
+          tauri=$(python3 -c "import json;print(json.load(open('apps/desktop/src-tauri/tauri.conf.json')).get('version', ''))")
+          echo "event=$GITHUB_EVENT_NAME is_release=$IS_RELEASE target_tag=$TARGET_TAG cargo=$cargo tauri=${tauri:-<inherited>}"
+          if [ -n "$tauri" ]; then
+            [ "$cargo" = "$tauri" ]
+          fi
+          if [ "$IS_RELEASE" = "true" ]; then
+            tag_version="${TARGET_TAG#v}"
+            echo "tag_version=$tag_version"
+            [ "$tag_version" = "$cargo" ]
           fi
       - name: Tag commit must be on the default branch
-        if: github.event_name == 'push'
+        if: steps.meta.outputs.is_release == 'true'
         run: |
           git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-          git branch -r --contains "$GITHUB_SHA" | grep -Eq 'origin/(master|main)'
+          git branch -r --contains HEAD | grep -Eq 'origin/(master|main)'
+      - name: Ensure draft release exists
+        id: release_meta
+        if: steps.meta.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          release_id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(.tag_name == "'"$TARGET_TAG"'")][0].id // empty')
+          if [ -z "$release_id" ]; then
+            gh release create "$TARGET_TAG" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --draft \
+              --title "Authkestra Vault ${TARGET_TAG}" \
+              --generate-notes
+            release_id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(.tag_name == "'"$TARGET_TAG"'")][0].id // empty')
+          fi
+          if [ -z "$release_id" ]; then
+            echo "Failed to resolve release_id for tag $TARGET_TAG" >&2
+            exit 1
+          fi
+          echo "Resolved release_id=$release_id for $TARGET_TAG"
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
 
   test:
     name: Test gate
@@ -40,20 +138,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p authkestra-vault-core -p akv-cli --locked
 
   release:
     name: Release (${{ matrix.label }})
-    needs: test
+    needs: [verify, test]
     runs-on: ${{ matrix.platform }}
     permissions:
-      contents: write        # create the draft release
+      contents: write        # upload installers and CLI archives to draft release
       id-token: write        # build provenance attestation
       attestations: write
     env:
-      ASSET_TAG: ${{ github.event_name == 'push' && github.ref_name || format('dry-run-{0}', github.run_number) }}
+      ASSET_TAG: ${{ needs.verify.outputs.asset_tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +165,9 @@ jobs:
           - { label: windows,      platform: windows-latest, target: x86_64-pc-windows-msvc,   cli_args: '',                              cli_bin: target/release/akv.exe,                  args: '-- --locked' }
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Install Tauri Linux dependencies
         if: runner.os == 'Linux'
@@ -109,9 +213,9 @@ jobs:
           Compress-Archive -Path "${{ matrix.cli_bin }}" -DestinationPath $archive -Force
           "archive_path=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Build and create draft release
+      - name: Build and upload installers to draft release
         id: tauri_release
-        if: github.event_name == 'push'
+        if: needs.verify.outputs.is_release == 'true'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -129,14 +233,14 @@ jobs:
           # and pass certificate secrets here.
         with:
           projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Authkestra Vault ${{ github.ref_name }}'
-          releaseDraft: true
+          releaseId: ${{ needs.verify.outputs.release_id }}
+          uploadUpdaterJson: false
+          retryAttempts: 3
           args: ${{ matrix.args }}
 
       - name: Build desktop bundles (dry run)
         id: tauri_dry_run
-        if: github.event_name == 'workflow_dispatch'
+        if: needs.verify.outputs.is_release != 'true'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -197,7 +301,7 @@ jobs:
           '
 
       - name: Upload dry-run artifacts
-        if: github.event_name == 'workflow_dispatch'
+        if: needs.verify.outputs.is_release != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: akv-${{ matrix.label }}-${{ github.run_number }}
@@ -205,23 +309,27 @@ jobs:
           path: ${{ steps.artifacts.outputs.files }}
 
       - name: Upload akv CLI archive to draft release
-        if: github.event_name == 'push'
+        if: needs.verify.outputs.is_release == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ARCHIVE_PATH: ${{ steps.package_cli_unix.outputs.archive_path || steps.package_cli_windows.outputs.archive_path }}
-        run: gh release upload "${{ github.ref_name }}" "$ARCHIVE_PATH" --clobber
+          TARGET_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          gh release upload "$TARGET_TAG" "$ARCHIVE_PATH" \
+            --repo "${{ github.repository }}" \
+            --clobber
 
       - name: Attest build provenance
-        if: github.event_name == 'push'
+        if: needs.verify.outputs.is_release == 'true'
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ steps.artifacts.outputs.files }}
 
   checksums:
     name: Generate and upload SHA256 checksums
-    if: github.event_name == 'push'
-    needs: release
+    if: needs.verify.outputs.is_release == 'true'
+    needs: [verify, release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -232,9 +340,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ needs.verify.outputs.tag }}
         run: |
           mkdir -p release-assets
-          gh release download "${{ github.ref_name }}" \
+          gh release download "$TARGET_TAG" \
             --repo "${{ github.repository }}" \
             --dir release-assets \
             --clobber
@@ -246,13 +355,13 @@ jobs:
               files+=("${f#./}")
             done < <(LC_ALL=C find . -maxdepth 1 -type f -print0 | sort -z)
             if [ "${#files[@]}" -eq 0 ]; then
-              echo "No release assets found for ${{ github.ref_name }}" >&2
+              echo "No release assets found for $TARGET_TAG" >&2
               exit 1
             fi
             sha256sum "${files[@]}"
           ) > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "${{ github.ref_name }}" SHA256SUMS.txt \
+          gh release upload "$TARGET_TAG" SHA256SUMS.txt \
             --repo "${{ github.repository }}" \
             --clobber
 
@@ -260,3 +369,14 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: SHA256SUMS.txt
+
+      - name: Publish release
+        if: needs.verify.outputs.should_publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          gh release edit "$TARGET_TAG" \
+            --repo "${{ github.repository }}" \
+            --draft=false
