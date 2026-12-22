@@ -1,0 +1,102 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/tokens.css';
+import '../styles/global.css';
+
+interface Props {
+  title?: string;
+  description?: string;
+}
+
+const {
+  title = 'akv (Authkestra Vault) - Local secret scanner and OS keyring manager',
+  description = 'Scan local repositories and AI agent configs for exposed credentials, move secrets into the OS keyring, and resolve keyring references in memory at runtime.',
+} = Astro.props;
+
+const siteURL = Astro.site || 'https://akv.authkestra.com';
+const canonicalURL = new URL(Astro.url.pathname, siteURL);
+const ogImageURL = new URL('/og-card.png', siteURL);
+
+const structuredData = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'SoftwareApplication',
+      '@id': 'https://akv.authkestra.com/#software',
+      name: 'akv (Authkestra Vault)',
+      applicationCategory: 'DeveloperApplication',
+      applicationSubCategory: 'SecurityApplication',
+      operatingSystem: 'Linux, macOS, Windows',
+      softwareVersion: '0.1.0',
+      description,
+      url: 'https://akv.authkestra.com/',
+      downloadUrl: 'https://github.com/Authkestra/vault/releases',
+      codeRepository: 'https://github.com/Authkestra/vault',
+      license: 'https://github.com/Authkestra/vault/blob/master/LICENSE.md',
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD',
+      },
+      author: {
+        '@id': 'https://authkestra.com/#organization',
+      },
+    },
+    {
+      '@type': 'Organization',
+      '@id': 'https://authkestra.com/#organization',
+      name: 'Authkestra',
+      url: 'https://authkestra.com',
+      sameAs: [
+        'https://github.com/Authkestra',
+        'https://github.com/Authkestra/vault',
+      ],
+    },
+    {
+      '@type': 'WebSite',
+      '@id': 'https://akv.authkestra.com/#website',
+      name: 'akv (Authkestra Vault)',
+      url: 'https://akv.authkestra.com',
+      description,
+      publisher: {
+        '@id': 'https://authkestra.com/#organization',
+      },
+    },
+  ],
+};
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalURL} />
+    <meta name="theme-color" content="#0e0f12" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="akv (Authkestra Vault)" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalURL} />
+    <meta property="og:image" content={ogImageURL} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="akv (Authkestra Vault) - Get plaintext secrets out of your repos and agent configs." />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageURL} />
+    <meta name="twitter:image:alt" content="akv (Authkestra Vault) - Get plaintext secrets out of your repos and agent configs." />
+
+    <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
+  </head>
+  <body>
+    <slot />
+  </body>
+</html>

@@ -1,0 +1,39 @@
+---
+import { iconPaths, githubMarkPath } from '../icons/paths';
+
+interface Props {
+  name: string;
+  size?: number;
+  class?: string;
+}
+
+const { name, size = 16, class: className } = Astro.props;
+const isGithub = name === 'github';
+const pathMarkup = isGithub ? undefined : iconPaths[name];
+---
+{isGithub ? (
+  <svg
+    class={className}
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    aria-hidden="true"
+  >
+    <path d={githubMarkPath} />
+  </svg>
+) : (
+  <svg
+    class={className}
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    set:html={pathMarkup}
+  />
+)}
