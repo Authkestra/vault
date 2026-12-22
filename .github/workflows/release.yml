@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,18 +13,23 @@ jobs:
     name: Verify tag and versions
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Tag must match Cargo, tauri.conf.json and package.json versions
+      - name: Versions must match across Cargo, tauri.conf.json, package.json (and tag on push)
         run: |
-          tag="${GITHUB_REF_NAME#v}"
           cargo=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           tauri=$(python3 -c "import json;print(json.load(open('apps/desktop/src-tauri/tauri.conf.json'))['version'])")
           pkg=$(python3 -c "import json;print(json.load(open('apps/desktop/package.json'))['version'])")
-          echo "tag=$tag cargo=$cargo tauri=$tauri package=$pkg"
-          [ "$tag" = "$cargo" ] && [ "$tag" = "$tauri" ] && [ "$tag" = "$pkg" ]
+          echo "event=$GITHUB_EVENT_NAME ref=$GITHUB_REF_NAME cargo=$cargo tauri=$tauri package=$pkg"
+          [ "$cargo" = "$tauri" ] && [ "$cargo" = "$pkg" ]
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            echo "tag=$tag"
+            [ "$tag" = "$cargo" ]
+          fi
       - name: Tag commit must be on the default branch
+        if: github.event_name == 'push'
         run: |
           git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
           git branch -r --contains "$GITHUB_SHA" | grep -Eq 'origin/(master|main)'
@@ -33,7 +39,7 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p authkestra-vault-core -p akv-cli --locked
@@ -46,6 +52,8 @@ jobs:
       contents: write        # create the draft release
       id-token: write        # build provenance attestation
       attestations: write
+    env:
+      ASSET_TAG: ${{ github.event_name == 'push' && github.ref_name || format('dry-run-{0}', github.run_number) }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +63,7 @@ jobs:
           - { label: macos-x64,    platform: macos-latest,   target: x86_64-apple-darwin,      cli_args: '--target x86_64-apple-darwin',  cli_bin: target/x86_64-apple-darwin/release/akv,  args: '--target x86_64-apple-darwin -- --locked' }
           - { label: windows,      platform: windows-latest, target: x86_64-pc-windows-msvc,   cli_args: '',                              cli_bin: target/release/akv.exe,                  args: '-- --locked' }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Tauri Linux dependencies
         if: runner.os == 'Linux'
@@ -68,7 +76,7 @@ jobs:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -87,7 +95,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-cli
-          archive="dist-cli/akv-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz"
+          archive="dist-cli/akv-${ASSET_TAG}-${{ matrix.target }}.tar.gz"
           tar -czf "$archive" -C "$(dirname "${{ matrix.cli_bin }}")" "$(basename "${{ matrix.cli_bin }}")"
           echo "archive_path=$archive" >> "$GITHUB_OUTPUT"
 
@@ -97,23 +105,28 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
-          $archive = "dist-cli/akv-$env:GITHUB_REF_NAME-${{ matrix.target }}.zip"
+          $archive = "dist-cli/akv-$env:ASSET_TAG-${{ matrix.target }}.zip"
           Compress-Archive -Path "${{ matrix.cli_bin }}" -DestinationPath $archive -Force
           "archive_path=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Build and create draft release
-        id: tauri
-        uses: tauri-apps/tauri-action@v0
+        id: tauri_release
+        if: github.event_name == 'push'
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signing: enable once certificates exist (unsigned builds trigger
           # SmartScreen / Gatekeeper warnings, which is poor for a security tool).
+          # macOS (Developer ID + notarization):
           # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           # APPLE_ID: ${{ secrets.APPLE_ID }}
           # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows (Authenticode / Azure Trusted Signing): configure
+          # bundle.windows.signCommand or certificateThumbprint / timestampUrl
+          # and pass certificate secrets here.
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
@@ -121,7 +134,78 @@ jobs:
           releaseDraft: true
           args: ${{ matrix.args }}
 
+      - name: Build desktop bundles (dry run)
+        id: tauri_dry_run
+        if: github.event_name == 'workflow_dispatch'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          args: ${{ matrix.args }}
+
+      - name: Collect built artifacts
+        id: artifacts
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri_release.outputs.artifactPaths || steps.tauri_dry_run.outputs.artifactPaths }}
+          CLI_ARCHIVE: ${{ steps.package_cli_unix.outputs.archive_path || steps.package_cli_windows.outputs.archive_path }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const raw = process.env.ARTIFACT_PATHS || "[]";
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) {
+              console.error("ARTIFACT_PATHS must be a JSON array");
+              process.exit(1);
+            }
+            const normalize = (p) => path.resolve(p).replace(/\\/g, "/");
+            const installers = parsed
+              .filter((p) => {
+                if (!fs.existsSync(p)) {
+                  console.log("Skipping missing path:", p);
+                  return false;
+                }
+                if (!fs.statSync(p).isFile()) {
+                  console.log("Skipping non-file bundle directory:", p);
+                  return false;
+                }
+                return true;
+              })
+              .map(normalize);
+            if (installers.length === 0) {
+              console.error("No installer files found in ARTIFACT_PATHS");
+              process.exit(1);
+            }
+            const cliArchive = process.env.CLI_ARCHIVE;
+            if (!cliArchive || !fs.existsSync(cliArchive) || !fs.statSync(cliArchive).isFile()) {
+              console.error("CLI_ARCHIVE missing or not a file:", cliArchive);
+              process.exit(1);
+            }
+            const files = [...new Set([...installers, normalize(cliArchive)])];
+            console.log("Collected artifacts:");
+            for (const f of files) {
+              console.log(" -", f);
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            if (!out) {
+              console.error("GITHUB_OUTPUT is not set");
+              process.exit(1);
+            }
+            fs.appendFileSync(out, `files<<EOF_ARTIFACTS\n${files.join("\n")}\nEOF_ARTIFACTS\n`, "utf8");
+          '
+
+      - name: Upload dry-run artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: akv-${{ matrix.label }}-${{ github.run_number }}
+          retention-days: 7
+          path: ${{ steps.artifacts.outputs.files }}
+
       - name: Upload akv CLI archive to draft release
+        if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -129,14 +213,14 @@ jobs:
         run: gh release upload "${{ github.ref_name }}" "$ARCHIVE_PATH" --clobber
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v4
         with:
-          subject-path: |
-            ${{ join(fromJSON(steps.tauri.outputs.artifactPaths), fromJSON('"\n"')) }}
-            ${{ steps.package_cli_unix.outputs.archive_path || steps.package_cli_windows.outputs.archive_path }}
+          subject-path: ${{ steps.artifacts.outputs.files }}
 
   checksums:
     name: Generate and upload SHA256 checksums
+    if: github.event_name == 'push'
     needs: release
     runs-on: ubuntu-latest
     permissions:
@@ -173,6 +257,6 @@ jobs:
             --clobber
 
       - name: Attest SHA256SUMS.txt provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: SHA256SUMS.txt
