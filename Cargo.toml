@@ -6,6 +6,7 @@ members = ["crates/authkestra-vault-core", "crates/akv-cli", "apps/desktop/src-t
 version = "0.1.1"
 edition = "2024"
 rust-version = "1.89"
+license = "Apache-2.0"
 repository = "https://github.com/Authkestra/vault"
 homepage = "https://github.com/Authkestra/vault"
 

@@ -8,12 +8,13 @@ const LLMS_TXT = `# akv (Authkestra Vault) v0.1.0
 - Repository: https://github.com/Authkestra/vault
 - Releases: https://github.com/Authkestra/vault/releases
 - Authkestra Org: https://authkestra.com/
+- License: Apache-2.0 (https://github.com/Authkestra/vault/blob/master/LICENSE)
 
 ## Components
 
-- \`crates/authkestra-vault-core\` (\`MIT OR Apache-2.0\`): Scans \`.env\`, \`.mcp.json\`, \`claude_desktop_config.json\`, \`.claude/settings.json\`, AWS credentials, SSH private keys, and structured configs. Skips dependency/build/cache directories, binary files, and files over 1 MiB.
-- \`apps/desktop\` (\`FSL-1.1-MIT\`, converts to MIT two years after release): Tauri v2 desktop app backed by Secret Service (Linux), Keychain (macOS), and Credential Manager (Windows).
-- \`crates/akv-cli\` (\`MIT OR Apache-2.0\`): CLI binary (\`scan\`, \`set\`, \`delete\`, \`run\`) resolving \`keyring://<service>/<account>\` and \`akv://<service>/<account>\` references in memory.
+- \`crates/authkestra-vault-core\`: Scans \`.env\`, \`.mcp.json\`, \`claude_desktop_config.json\`, \`.claude/settings.json\`, AWS credentials, SSH private keys, and structured configs. Skips dependency/build/cache directories, binary files, and files over 1 MiB.
+- \`apps/desktop\`: Tauri v2 desktop app backed by Secret Service (Linux), Keychain (macOS), and Credential Manager (Windows).
+- \`crates/akv-cli\`: CLI binary (\`scan\`, \`set\`, \`delete\`, \`run\`) resolving \`keyring://<service>/<account>\` and \`akv://<service>/<account>\` references in memory.
 
 ## CLI Quickstart
 
