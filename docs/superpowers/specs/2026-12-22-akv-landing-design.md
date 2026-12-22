@@ -44,8 +44,8 @@ Match the actual `apps/desktop` Tauri application so the website and downloaded 
 5. **CLI Companion (`CliSection.astro`):**
    - Copyable terminal commands for `akv scan`, `akv set`, `akv delete`, and `akv run -- ...` with `.env` keyring URI references.
 6. **Download Matrix (`DownloadSection.astro`):**
-   - WAI-ARIA platform tabs (`Linux`, `macOS`, `Windows`, `From source`) auto-selected to the visitor's OS, listing exact release artifacts, `SHA256SUMS.txt` verification commands, and split open-core licensing (`MIT OR Apache-2.0` for core/CLI, `FSL-1.1-MIT` for desktop).
-7. **Footer (`Footer.astro`):** Links to `Authkestra/vault`, Releases, `LICENSE.md`, and the Authkestra ecosystem (`authkestra.com`, `docs.authkestra.com`, `play.authkestra.com`).
+   - WAI-ARIA platform tabs (`Linux`, `macOS`, `Windows`, `From source`) auto-selected to the visitor's OS, listing exact release artifacts, `SHA256SUMS.txt` verification commands, and Apache-2.0 licensing across the entire repository.
+7. **Footer (`Footer.astro`):** Links to `Authkestra/vault`, Releases, `LICENSE`, and the Authkestra ecosystem (`authkestra.com`, `docs.authkestra.com`, `play.authkestra.com`).
 
 ## Non-goals
 
