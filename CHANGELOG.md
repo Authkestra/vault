@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/Authkestra/vault/compare/v0.1.0...v0.1.1) - 2026-12-22
+
+### Other
+
+- Feat/akv landing ([#6](https://github.com/Authkestra/vault/pull/6))
+
 ## [0.1.0](https://github.com/Authkestra/vault/releases/tag/v0.1.0) - 2026-12-22
 
 ### Added
