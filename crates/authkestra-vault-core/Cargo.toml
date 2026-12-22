@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
+description = "Local-first secret scanning engine, metadata store, OS keyring wrapper, and remediation library for Authkestra Vault"
+repository.workspace = true
+homepage.workspace = true
 
 [features]
 mock-keyring = []
