@@ -26,6 +26,20 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "DeveloperTool",
+    "publisher": "Authkestra",
+    "homepage": "https://github.com/Authkestra/vault",
+    "shortDescription": "Local-first secret scanner and OS keyring vault manager",
+    "longDescription": "Authkestra Vault (akv) scans local repositories and agent configs for exposed credentials, moves secrets into the OS keyring, and resolves keyring references in memory at runtime.",
+    "license": "FSL-1.1-MIT",
+    "licenseFile": "../LICENSE-FSL-1.1-MIT",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
     "linux": {
       "deb": {
         "depends": [
