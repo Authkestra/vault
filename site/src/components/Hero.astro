@@ -1,0 +1,446 @@
+---
+import Icon from './Icon.astro';
+
+const RELEASES_URL = 'https://github.com/Authkestra/vault/releases';
+
+const chapters = [
+  { id: 'scan', num: '1', label: 'Scan repos & MCP', time: 0, still: '/akv-chapter-1.png', alt: 'akv Scanner pane listing exposed credentials from .env, .mcp.json, .env.local, and AWS credentials' },
+  { id: 'fix', num: '2', label: 'Masked diff fix', time: 4.33, still: '/akv-chapter-2.png', alt: 'akv docked fix inspector previewing a masked unified diff before moving OPENAI_API_KEY to the OS keyring' },
+  { id: 'vault', num: '3', label: 'Vault metadata', time: 8.5, still: '/akv-chapter-3.png', alt: 'akv Vault metadata tab showing keyring://akv/OPENAI_API_KEY without exposing raw secret values' },
+];
+---
+<section class="hero" id="top">
+  <div class="container">
+    <div class="hero-head">
+      <h1>Get plaintext secrets out of your repos and agent configs.</h1>
+      <p class="lead">
+        akv scans local folders and MCP configs for exposed credentials, moves secrets into the OS keyring, and resolves keyring references in memory when running apps.
+      </p>
+
+      <div class="cta-row">
+        <a
+          id="hero-download-btn"
+          class="btn-primary"
+          href={RELEASES_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <Icon name="download" size={16} />
+          <span id="hero-download-label">Download v0.1.0</span>
+        </a>
+        <a class="btn-secondary" href="#download">All platforms &amp; SHA256SUMS</a>
+      </div>
+
+      <p class="meta-line tabular">v0.1.0 · Linux, macOS, Windows · Local-only · Zero telemetry</p>
+    </div>
+
+    <div class="demo-frame" data-active-chapter="scan">
+      <div class="demo-viewport">
+        <video
+          id="akv-demo-video"
+          autoplay
+          loop
+          muted
+          playsinline
+          preload="metadata"
+          poster="/akv-demo-poster.png"
+          width="1120"
+          height="720"
+          aria-label="Recorded walkthrough of the akv desktop application scanning local files, previewing a masked keyring migration diff, and inspecting Vault metadata"
+        >
+          <source src="/akv-demo.webm" type="video/webm" />
+        </video>
+
+        <img
+          id="akv-demo-still"
+          src={chapters[1].still}
+          alt={chapters[1].alt}
+          width="1120"
+          height="720"
+          hidden
+        />
+      </div>
+
+      <div class="demo-bar">
+        <div class="chapters" role="group" aria-label="Walkthrough chapters">
+          {chapters.map((ch, idx) => (
+            <button
+              type="button"
+              class:list={['chapter-btn', { active: idx === 0 }]}
+              data-chapter-id={ch.id}
+              data-chapter-time={String(ch.time)}
+              data-chapter-still={ch.still}
+              data-chapter-alt={ch.alt}
+              aria-pressed={idx === 0 ? 'true' : 'false'}
+            >
+              <span class="ch-num tabular">{ch.num}</span>
+              <span>{ch.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          id="demo-playback-btn"
+          class="playback-btn"
+          aria-label="Pause walkthrough"
+          aria-pressed="false"
+        >
+          <Icon name="pause" size={14} class="icon-pause" />
+          <Icon name="play" size={14} class="icon-play visually-hidden" />
+          <span class="playback-label">Pause</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  // OS-aware download CTA enhancement
+  const dlBtn = document.getElementById('hero-download-btn') as HTMLAnchorElement | null;
+  const dlLabel = document.getElementById('hero-download-label');
+  const ua = navigator.userAgent.toLowerCase();
+
+  let targetLabel = 'Download v0.1.0';
+  let assetMatcher: ((name: string) => boolean) | null = null;
+
+  if (ua.includes('mac')) {
+    targetLabel = 'Download for macOS (.dmg)';
+    assetMatcher = (n) => n.endsWith('aarch64.dmg') || n.endsWith('.dmg');
+  } else if (ua.includes('win')) {
+    targetLabel = 'Download for Windows (.msi)';
+    assetMatcher = (n) => n.endsWith('.msi') || n.endsWith('.exe');
+  } else if (ua.includes('linux')) {
+    targetLabel = 'Download for Linux (.deb)';
+    assetMatcher = (n) => n.endsWith('.deb');
+  }
+
+  if (dlLabel) dlLabel.textContent = targetLabel;
+
+  if (dlBtn && assetMatcher) {
+    fetch('https://api.github.com/repos/Authkestra/vault/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((release) => {
+        if (!release || !Array.isArray(release.assets)) return;
+        const match = release.assets.find(
+          (a: { name?: string; browser_download_url?: string }) =>
+            a.name && assetMatcher!(a.name) && a.browser_download_url,
+        );
+        if (match) {
+          dlBtn.href = match.browser_download_url;
+          if (dlLabel && release.tag_name) {
+            dlLabel.textContent = targetLabel.replace('v0.1.0', release.tag_name);
+          }
+        }
+      })
+      .catch(() => {
+        // Keep GitHub Releases fallback silently.
+      });
+  }
+
+  // Video & chapter controller with reduced-motion still fallback
+  const video = document.getElementById('akv-demo-video') as HTMLVideoElement | null;
+  const still = document.getElementById('akv-demo-still') as HTMLImageElement | null;
+  const playbackBtn = document.getElementById('demo-playback-btn') as HTMLButtonElement | null;
+  const chapterBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.chapter-btn'));
+  const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function setActiveChapter(id: string) {
+    chapterBtns.forEach((btn) => {
+      const active = btn.dataset.chapterId === id;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function updatePlaybackUI(paused: boolean) {
+    if (!playbackBtn) return;
+    const pauseIcon = playbackBtn.querySelector('.icon-pause');
+    const playIcon = playbackBtn.querySelector('.icon-play');
+    const label = playbackBtn.querySelector('.playback-label');
+    pauseIcon?.classList.toggle('visually-hidden', paused);
+    playIcon?.classList.toggle('visually-hidden', !paused);
+    playbackBtn.setAttribute('aria-pressed', String(paused));
+    playbackBtn.setAttribute('aria-label', paused ? 'Play walkthrough' : 'Pause walkthrough');
+    if (label) label.textContent = paused ? 'Play' : 'Pause';
+  }
+
+  if (prefersReduced && video && still) {
+    video.pause();
+    video.hidden = true;
+    still.hidden = false;
+    if (playbackBtn) playbackBtn.hidden = true;
+    setActiveChapter('fix');
+  }
+
+  chapterBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.chapterId || 'scan';
+      const time = Number(btn.dataset.chapterTime || '0');
+      setActiveChapter(id);
+
+      if (prefersReduced && still) {
+        still.src = btn.dataset.chapterStill || still.src;
+        still.alt = btn.dataset.chapterAlt || still.alt;
+        return;
+      }
+
+      if (video) {
+        video.currentTime = time;
+        if (video.paused) {
+          video.play().catch(() => {});
+          updatePlaybackUI(false);
+        }
+      }
+    });
+  });
+
+  if (video && !prefersReduced) {
+    const thresholds = chapterBtns
+      .map((btn) => ({
+        id: btn.dataset.chapterId || 'scan',
+        time: Number(btn.dataset.chapterTime || '0'),
+      }))
+      .sort((a, b) => a.time - b.time);
+
+    video.addEventListener('timeupdate', () => {
+      const t = video.currentTime;
+      let current = thresholds[0]?.id || 'scan';
+      for (const ch of thresholds) {
+        if (t >= ch.time - 0.15) current = ch.id;
+      }
+      setActiveChapter(current);
+    });
+
+    video.addEventListener('error', () => {
+      if (still) {
+        video.hidden = true;
+        still.hidden = false;
+        if (playbackBtn) playbackBtn.hidden = true;
+        setActiveChapter('fix');
+      }
+    });
+  }
+
+  playbackBtn?.addEventListener('click', () => {
+    if (!video) return;
+    if (video.paused) {
+      video.play().catch(() => {});
+      updatePlaybackUI(false);
+    } else {
+      video.pause();
+      updatePlaybackUI(true);
+    }
+  });
+</script>
+
+<style>
+  .hero {
+    padding: var(--space-16) 0 var(--space-20);
+  }
+
+  .hero-head {
+    max-width: 720px;
+    margin-bottom: var(--space-12);
+  }
+
+  h1 {
+    font-size: var(--text-4xl);
+    line-height: var(--leading-tight);
+    letter-spacing: var(--tracking-tight);
+    text-wrap: balance;
+  }
+
+  .lead {
+    margin-top: var(--space-5);
+    max-width: 58ch;
+    font-size: var(--text-lg);
+    line-height: var(--leading-relaxed);
+    color: var(--akv-text-secondary);
+  }
+
+  .cta-row {
+    margin-top: var(--space-8);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    height: 44px;
+    padding: 0 var(--space-5);
+    border-radius: var(--radius-sm);
+    background: var(--akv-accent-fill);
+    color: #ffffff;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    transition: background var(--duration-fast) var(--ease-out);
+  }
+
+  .btn-primary:hover {
+    background: var(--akv-accent-fill-hover);
+  }
+
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 44px;
+    padding: 0 var(--space-5);
+    border-radius: var(--radius-sm);
+    background: var(--akv-surface);
+    border: 1px solid var(--akv-border-strong);
+    color: var(--akv-text-primary);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    transition: border-color var(--duration-fast), background var(--duration-fast);
+  }
+
+  .btn-secondary:hover {
+    border-color: var(--akv-accent-border);
+    background: var(--akv-elevated);
+  }
+
+  .meta-line {
+    margin-top: var(--space-4);
+    font-size: var(--text-xs);
+    color: var(--akv-text-muted);
+    font-family: var(--font-mono);
+  }
+
+  .demo-frame {
+    border: 1px solid var(--akv-border);
+    border-radius: var(--radius-md);
+    background: var(--akv-surface);
+    overflow: hidden;
+  }
+
+  .demo-viewport {
+    background: var(--akv-ground);
+    aspect-ratio: 1120 / 720;
+    overflow: hidden;
+  }
+
+  .demo-viewport video,
+  .demo-viewport img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .demo-viewport [hidden] {
+    display: none;
+  }
+
+  .demo-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    border-top: 1px solid var(--akv-border);
+    background: var(--akv-surface);
+    padding: var(--space-2) var(--space-3);
+    flex-wrap: wrap;
+  }
+
+  .chapters {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+
+  .chapter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--akv-text-secondary);
+    transition: color var(--duration-fast), background var(--duration-fast), border-color var(--duration-fast);
+  }
+
+  .chapter-btn:hover {
+    color: var(--akv-text-primary);
+    background: var(--akv-elevated);
+  }
+
+  .chapter-btn.active {
+    color: var(--akv-accent-text);
+    background: var(--akv-accent-subtle);
+    border-color: var(--akv-accent-border);
+  }
+
+  .ch-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--akv-elevated);
+    color: var(--akv-text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  .chapter-btn.active .ch-num {
+    background: var(--akv-accent-fill);
+    color: #ffffff;
+  }
+
+  .playback-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--akv-border-strong);
+    background: var(--akv-elevated);
+    color: var(--akv-text-secondary);
+    font-size: var(--text-xs);
+    transition: color var(--duration-fast), border-color var(--duration-fast);
+  }
+
+  .playback-btn:hover {
+    color: var(--akv-text-primary);
+    border-color: var(--akv-accent-border);
+  }
+
+  .playback-btn[hidden] {
+    display: none;
+  }
+
+  @media (max-width: 720px) {
+    .hero {
+      padding: var(--space-10) 0 var(--space-16);
+    }
+    h1 {
+      font-size: 2.15rem;
+    }
+    .lead {
+      font-size: var(--text-base);
+    }
+    .cta-row .btn-primary,
+    .cta-row .btn-secondary {
+      width: 100%;
+    }
+    .demo-bar {
+      padding: var(--space-2);
+    }
+    .chapter-btn {
+      padding: 5px 8px;
+    }
+  }
+</style>
