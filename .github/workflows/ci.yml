@@ -34,9 +34,9 @@ jobs:
       - run: cargo clippy -p authkestra-vault-core --all-targets -- -D warnings
 
   core:
-    # The core crate talks to the OS keyring and walks real filesystems, so it
-    # must be tested on every platform we ship.
-    name: Core tests (${{ matrix.os }})
+    # The core crate and CLI talk to the OS keyring, terminal, and real
+    # filesystems, so they must be tested on every platform we ship.
+    name: Core & CLI tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p authkestra-vault-core --locked
+      - run: cargo test -p authkestra-vault-core -p akv-cli --locked
 
   msrv:
     name: MSRV (core builds on rust-version)
