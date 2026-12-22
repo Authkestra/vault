@@ -12,7 +12,6 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "MPL-2.0",
-    "FSL-1.1-MIT",
 ]
 
 [bans]
