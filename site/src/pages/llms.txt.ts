@@ -27,7 +27,7 @@ akv run --env-file .env.local -- python app.py
 
 ## Security Invariant
 
-Raw secret values never enter SQLite, logs, error messages, IPC payloads, or keyring migration diffs.
+Raw secret values never enter SQLite, logs, error messages, keyring migration diffs, or scan/fix IPC responses (only explicit Vault Add/Rotate actions pass a user-entered secret to the local Rust backend to store in the OS keyring).
 
 - SQLite metadata path: \`<data_local_dir>/authkestra-vault/vault.db\`
 - \`findings_state(fingerprint, file_path, snoozed, updated_at)\`
