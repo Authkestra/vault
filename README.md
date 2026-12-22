@@ -1,18 +1,27 @@
 # akv (Authkestra Vault)
 
-`akv` is a local-first secret scanner, OS keyring vault manager, and CLI runner. It finds exposed credentials in local repositories and agent configs, moves secrets into the OS keyring, and injects them into child processes in memory at runtime. Raw secret values never enter SQLite, logs, or scan findings.
+`akv` scans local repositories and agent configs for exposed credentials, moves secrets into the OS keyring, and resolves keyring references in memory when running apps. Raw secret values never enter SQLite, logs, error messages, or keyring migration diffs.
 
-## Workspace
+## What it does
 
-- `crates/authkestra-vault-core`: scanning engine, regex and entropy rules, Git tracked/ignored checks, SQLite metadata store, OS keyring wrapper, and reversible file fixes.
-- `crates/akv-cli`: the `akv` CLI binary (`run`, `set`, `delete`, `scan`).
-- `apps/desktop`: Tauri v2 desktop application with a React and TypeScript interface.
+- `crates/authkestra-vault-core`: scanning engine for `.env` files, agent configs (`.mcp.json`, `claude_desktop_config.json`, `.claude/settings.json`), AWS credentials, SSH private keys, and structured config files. Unignored or Git-tracked `.env` files are elevated to High severity. Skips dependency, build, and cache directories (`.git`, `node_modules`, `target`, `.turbo`, `.next`, `.nuxt`, `.cache`, `.parcel-cache`, `.vite`, `.svelte-kit`, `.gradle`, `dist`, `build`, `out`, `coverage`, `__pycache__`, `.venv`, `venv`), binary files, and files over 1 MiB.
+- `apps/desktop`: Tauri v2 desktop app backed by the OS keyring (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows). Left sidebar switches between **Scanner** and **Vault** and manages scan roots; center pane shows findings or the Vault metadata table; right docked inspector previews masked diffs before applying fixes.
+- `crates/akv-cli`: `akv` CLI binary (`run`, `set`, `delete`, `scan`) that resolves `keyring://<service>/<account>` and `akv://<service>/<account>` values in memory for child processes.
 
 ## Installation
 
 ### Prebuilt releases
 
-Download the artifacts for your platform from GitHub Releases.
+Download the installers and CLI archives for your platform from [GitHub Releases](https://github.com/Authkestra/vault/releases). Verify each downloaded file explicitly against `SHA256SUMS.txt` before installing:
+
+```sh
+# Linux (replace with the downloaded filename)
+grep -E "  akv_0\.1\.0_amd64\.deb$" SHA256SUMS.txt | sha256sum -c -
+# macOS
+grep -E "  akv-v0\.1\.0-aarch64-apple-darwin\.tar\.gz$" SHA256SUMS.txt | shasum -a 256 -c -
+```
+
+Confirm the command prints `<filename>: OK` for every file you downloaded. Missing manifest entries cause `sha256sum` / `shasum` to exit non-zero.
 
 **Debian / Ubuntu:**
 
@@ -20,11 +29,15 @@ Download the artifacts for your platform from GitHub Releases.
 sudo apt install ./akv_*.deb
 ```
 
-The `.deb` package installs the desktop app, places the `akv` CLI at `/usr/bin/akv`, and pulls in the required runtime libraries (`libwebkit2gtk-4.1-0`, `libsecret-1-0`, and `libayatana-appindicator3-1`). `.rpm` packages also include `/usr/bin/akv`. If you use the `.AppImage` or want only the CLI, extract `akv-<tag>-x86_64-unknown-linux-gnu.tar.gz` into a directory on your `PATH`.
+The `.deb` package installs the desktop app, places the `akv` CLI at `/usr/bin/akv`, and pulls `libwebkit2gtk-4.1-0`, `libsecret-1-0`, and `libayatana-appindicator3-1`. `.rpm` packages also install `/usr/bin/akv`. If you use the `.AppImage` or want only the CLI, extract `akv-<tag>-x86_64-unknown-linux-gnu.tar.gz` into a directory on your `PATH`.
 
 **macOS and Windows:**
 
-Install the desktop bundle (`.dmg` on macOS, `.msi` or `.exe` on Windows), then extract the matching `akv-<tag>-<target>.tar.gz` (macOS) or `akv-<tag>-x86_64-pc-windows-msvc.zip` (Windows) archive onto your `PATH`.
+Install the desktop bundle (`.dmg` on macOS, `.msi` or `.exe` on Windows), then extract the matching CLI archive onto your `PATH`:
+
+- macOS arm64: `akv-<tag>-aarch64-apple-darwin.tar.gz`
+- macOS x86_64: `akv-<tag>-x86_64-apple-darwin.tar.gz`
+- Windows x86_64: `akv-<tag>-x86_64-pc-windows-msvc.zip`
 
 ### From source
 
@@ -46,38 +59,48 @@ Run the desktop app in development mode:
 cd apps/desktop && npm ci && npm run tauri dev
 ```
 
-Run the workspace test suite:
+## Quickstart
+
+### 1. Scan a repository
+
+Open the desktop app, select or add folders in the left sidebar, and click **Scan** (`Ctrl+R` or `Cmd+R`). From a terminal, run:
 
 ```sh
-cargo test --workspace --locked
+akv scan ~/projects/my-app
 ```
 
-## Desktop UI
+When no path is passed, `akv scan` scans the current directory (`.`). Output contains severity, location, key name, rule ID, Git status, and a masked preview.
 
-The header switches between two views: **Scanner** and **Vault**.
+### 2. Migrate a secret to the OS keyring
 
-### Scanner
+Select a finding in **Scanner** to open the right inspector, then choose **Move to OS keyring**. `akv` previews the masked diff, writes a `.bak` backup, stores the value in the OS keyring under service `akv`, and replaces the plaintext assignment with `keyring://akv/<account>`. The `.bak` backup retains the original plaintext file; delete it or move it outside the repository after confirming the migration, especially before committing. Private key files are excluded from keyring migration. The same inspector offers `.gitignore` updates and `~/.claude/settings.json` `permissions.deny` rules.
 
-Scanner detects common local roots that exist on disk (`~/dev`, `~/projects`, `~/workspace`, `~/.claude`, `~/.aws`, `~/.ssh`) and lets you add custom folders. It skips noisy directories (`node_modules`, `target`, `.git`, `dist`, `build`, `.next`, `.venv`, `venv`, `__pycache__`, `.cache`), binary files, and files larger than 1 MiB.
+From a terminal, store an entry directly (reads from a hidden prompt or piped stdin):
 
-Findings stream into the UI as they are discovered, grouped under High, Medium, and Low severity. Unignored or Git-tracked `.env` files are elevated to High. Each finding can be snoozed or opened in the Fix drawer, which previews a diff before writing a `.bak` backup and applying one of three actions:
+```sh
+akv set OPENAI_API_KEY
+akv set STRIPE_KEY --service custom
+```
 
-- Add the file pattern to the repository `.gitignore`.
-- Add a matching rule to `permissions.deny` in `~/.claude/settings.json` without rewriting unrelated keys.
-- Move the secret into the OS keyring under `akv` and replace the value with a `keyring://akv/<account>` reference. (Private key files are excluded from keyring migration.)
+### 3. Manage entries in the Vault tab
 
-### Vault
-
-Vault lists metadata for entries stored in the OS keyring: `service`, `account`, optional `description`, `source_file` (when migrated from Scanner), and `updated_at`. No secret values are read back or displayed. From this tab you can:
+Switch to **Vault** in the left sidebar to view metadata stored in SQLite (`service`, `account`, `description`, `source_file`, `updated_at`) without reading raw secret values back. From this tab you can:
 
 - Copy a `keyring://<service>/<account>` reference to the clipboard.
 - Add a new entry through a masked password input (`type="password"`).
 - Rotate an existing entry's value in place while keeping its metadata.
-- Delete an entry from both the OS keyring and the local metadata store after confirmation.
+- Delete an entry from both the OS keyring and SQLite after confirmation.
 
-## CLI usage
+From a terminal:
 
-### Run an app with secrets resolved in memory
+```sh
+akv delete OPENAI_API_KEY
+akv delete STRIPE_KEY --service custom
+```
+
+`akv delete` removes only the OS keyring entry and does not update the desktop app's SQLite metadata table. Entries tracked in Vault stay listed there until deleted from the Vault tab.
+
+### 4. Run apps with `akv run`
 
 Replace plaintext values in `.env` with keyring references:
 
@@ -86,37 +109,36 @@ OPENAI_API_KEY=keyring://akv/OPENAI_API_KEY
 STRIPE_KEY=akv://custom/STRIPE_KEY
 ```
 
-Launch your command through `akv run`:
+Launch your process through `akv run`:
 
 ```sh
 akv run -- npm run dev
 akv run --env-file .env.local -- python app.py
 ```
 
-`akv run` loads `./.env` (or the file passed to `--env-file`) over the current environment, resolves `keyring://<service>/<account>` and `akv://<service>/<account>` values from the OS keyring in memory, and spawns the child process. Missing entries fail with the variable name, service, and account without printing any resolved values.
+`akv run` loads `./.env` (or `--env-file`) over the current environment, resolves `keyring://<service>/<account>` and `akv://<service>/<account>` entries in memory, and spawns the child process. Missing entries fail before launch with the variable name, service, and account; malformed references report the variable name and expected URI format. Neither error prints any resolved values.
 
-### Manage entries and scan from a terminal
+## Security invariant
 
-```sh
-akv set OPENAI_API_KEY
-akv set STRIPE_KEY --service custom
-akv delete OPENAI_API_KEY
-akv scan ~/dev
-```
+Raw secret values never enter SQLite, logs, error messages, or keyring migration diffs.
 
-`akv set` reads the secret from stdin or a hidden terminal prompt. `akv scan` prints masked findings and defaults to the current directory when no path is given.
+- Findings record only a SHA-256 fingerprint and a masked preview.
+- Keyring migration diffs in the inspector are built strictly from `finding.masked_preview` and the target `keyring://` URI.
+- Previews for `.gitignore` and `~/.claude/settings.json` edits display the target file's existing contents so you can inspect the exact patch before applying it.
+- The frontend is bundled inside the desktop binary and makes no outbound network requests. There is no telemetry or cloud sync.
 
-## Local-only behavior
+Local metadata lives in `<data_local_dir>/authkestra-vault/vault.db` across two tables:
 
-The frontend is bundled into the desktop binary and makes no outbound network requests. There is no telemetry or cloud sync.
-
-Metadata is stored in SQLite at `<data_local_dir>/authkestra-vault/vault.db` across two tables:
-
-- `findings_state`: `fingerprint` (SHA-256 hex), `file_path`, `snoozed`, `updated_at`.
+- `findings_state`: `fingerprint`, `file_path`, `snoozed`, `updated_at`.
 - `vault_secrets`: `service`, `account`, `description`, `source_file`, `updated_at`.
 
 Neither table has a column for raw secret values.
 
 ## License
 
-Authkestra Vault uses a split Open-Core license. `crates/authkestra-vault-core` and `crates/akv-cli` are dual-licensed under `MIT OR Apache-2.0`. The desktop application in `apps/desktop` is licensed under `FSL-1.1-MIT`. See [`LICENSE.md`](LICENSE.md) for details.
+Authkestra Vault uses a split Open-Core license:
+
+- Core library and CLI (`crates/authkestra-vault-core`, `crates/akv-cli`): `MIT OR Apache-2.0`
+- Desktop application (`apps/desktop`): `FSL-1.1-MIT` (each version converts to MIT two years after release)
+
+See [`LICENSE.md`](LICENSE.md) for details.

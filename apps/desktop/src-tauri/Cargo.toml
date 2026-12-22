@@ -3,6 +3,10 @@ name = "authkestra-vault-desktop"
 version.workspace = true
 edition.workspace = true
 license = "FSL-1.1-MIT"
+description = "Local-first secret scanner and OS keyring vault manager"
+authors = ["Authkestra"]
+repository.workspace = true
+homepage.workspace = true
 publish = false
 
 [lib]
