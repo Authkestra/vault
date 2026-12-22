@@ -13,7 +13,7 @@ jobs:
     name: Verify tag and versions
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Versions must match across Cargo, tauri.conf.json, package.json (and tag on push)
@@ -39,7 +39,7 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p authkestra-vault-core -p akv-cli --locked
@@ -63,7 +63,7 @@ jobs:
           - { label: macos-x64,    platform: macos-latest,   target: x86_64-apple-darwin,      cli_args: '--target x86_64-apple-darwin',  cli_bin: target/x86_64-apple-darwin/release/akv,  args: '--target x86_64-apple-darwin -- --locked' }
           - { label: windows,      platform: windows-latest, target: x86_64-pc-windows-msvc,   cli_args: '',                              cli_bin: target/release/akv.exe,                  args: '-- --locked' }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Tauri Linux dependencies
         if: runner.os == 'Linux'
@@ -76,7 +76,7 @@ jobs:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -112,7 +112,7 @@ jobs:
       - name: Build and create draft release
         id: tauri_release
         if: github.event_name == 'push'
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signing: enable once certificates exist (unsigned builds trigger
@@ -137,7 +137,7 @@ jobs:
       - name: Build desktop bundles (dry run)
         id: tauri_dry_run
         if: github.event_name == 'workflow_dispatch'
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -198,7 +198,7 @@ jobs:
 
       - name: Upload dry-run artifacts
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: akv-${{ matrix.label }}-${{ github.run_number }}
           retention-days: 7
@@ -214,7 +214,7 @@ jobs:
 
       - name: Attest build provenance
         if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ steps.artifacts.outputs.files }}
 
@@ -257,6 +257,6 @@ jobs:
             --clobber
 
       - name: Attest SHA256SUMS.txt provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: SHA256SUMS.txt
