@@ -18,7 +18,7 @@ const items = [
     icon: 'wifi-off',
     title: 'Zero network footprint',
     body: 'The desktop frontend is bundled inside the Tauri binary under CSP default-src \'self\'. It makes no outbound HTTP requests and ships without telemetry or cloud sync.',
-    detail: 'Raw secret values never enter logs, error messages, IPC payloads, or migration diffs.',
+    detail: 'Raw secret values stay out of scan/fix IPC responses, logs, error messages, and migration diffs (only explicit Vault Add/Rotate forms pass user-entered values to the local Rust backend).',
   },
   {
     icon: 'file-check',

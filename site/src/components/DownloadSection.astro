@@ -12,11 +12,10 @@ const platforms = [
       { name: 'Debian / Ubuntu (.deb)', match: '.deb', meta: 'Desktop app + /usr/bin/akv + libsecret deps' },
       { name: 'Fedora / RHEL (.rpm)', match: '.rpm', meta: 'Desktop app + /usr/bin/akv' },
       { name: 'AppImage (.AppImage)', match: '.AppImage', meta: 'Portable desktop binary' },
-      { name: 'CLI only (.tar.gz)', match: 'x86_64-unknown-linux-gnu.tar.gz', meta: 'akv-v0.1.0-x86_64-unknown-linux-gnu.tar.gz' },
+      { name: 'CLI only (.tar.gz)', match: 'x86_64-unknown-linux-gnu.tar.gz', meta: 'akv-v0.1.0-x86_64-unknown-linux-gnu.tar.gz', showAssetName: true },
     ],
     verifyLabel: 'Verify and install on Debian / Ubuntu',
-    verifyCmd: `grep -E "  akv_0\\.1\\.0_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c -
-sudo apt install ./akv_*.deb`,
+    verifyCmd: `grep -E "  akv_0\\.1\\.0_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./akv_0.1.0_amd64.deb`,
   },
   {
     id: 'macos',
@@ -25,8 +24,8 @@ sudo apt install ./akv_*.deb`,
     artifacts: [
       { name: 'Apple Silicon (.dmg)', match: 'aarch64.dmg', meta: 'macOS arm64 desktop bundle' },
       { name: 'Intel (.dmg)', match: 'x64.dmg', meta: 'macOS x86_64 desktop bundle' },
-      { name: 'CLI arm64 (.tar.gz)', match: 'aarch64-apple-darwin.tar.gz', meta: 'akv-v0.1.0-aarch64-apple-darwin.tar.gz' },
-      { name: 'CLI x86_64 (.tar.gz)', match: 'x86_64-apple-darwin.tar.gz', meta: 'akv-v0.1.0-x86_64-apple-darwin.tar.gz' },
+      { name: 'CLI arm64 (.tar.gz)', match: 'aarch64-apple-darwin.tar.gz', meta: 'akv-v0.1.0-aarch64-apple-darwin.tar.gz', showAssetName: true },
+      { name: 'CLI x86_64 (.tar.gz)', match: 'x86_64-apple-darwin.tar.gz', meta: 'akv-v0.1.0-x86_64-apple-darwin.tar.gz', showAssetName: true },
     ],
     verifyLabel: 'Verify on macOS',
     verifyCmd: `grep -E "  akv-v0\\.1\\.0-aarch64-apple-darwin\\.tar\\.gz$" SHA256SUMS.txt | shasum -a 256 -c -`,
@@ -38,7 +37,7 @@ sudo apt install ./akv_*.deb`,
     artifacts: [
       { name: 'MSI installer (.msi)', match: '.msi', meta: 'Windows x86_64 desktop installer' },
       { name: 'EXE setup (.exe)', match: '.exe', meta: 'Windows x86_64 setup executable' },
-      { name: 'CLI x86_64 (.zip)', match: 'x86_64-pc-windows-msvc.zip', meta: 'akv-v0.1.0-x86_64-pc-windows-msvc.zip' },
+      { name: 'CLI x86_64 (.zip)', match: 'x86_64-pc-windows-msvc.zip', meta: 'akv-v0.1.0-x86_64-pc-windows-msvc.zip', showAssetName: true },
     ],
     verifyLabel: 'Verify on PowerShell',
     verifyCmd: `Get-FileHash .\\akv-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
@@ -103,10 +102,11 @@ cd apps/desktop && npm ci && npm run tauri dev`,
                     rel="noopener noreferrer"
                     class="artifact-link"
                     data-asset-match={a.match}
+                    data-show-asset-name={a.showAssetName ? 'true' : undefined}
                   >
                     <div>
                       <strong>{a.name}</strong>
-                      <span>{a.meta}</span>
+                      <span data-asset-meta>{a.meta}</span>
                     </div>
                     <Icon name="arrow-up-right" size={16} class="arrow" />
                   </a>
@@ -124,7 +124,7 @@ cd apps/desktop && npm ci && npm run tauri dev`,
                 <span class="label">Copy</span>
               </button>
             </div>
-            <pre><code>{p.verifyCmd}</code></pre>
+            <pre><code data-verify-code>{p.verifyCmd}</code></pre>
           </figure>
         </div>
       ))}
@@ -181,23 +181,85 @@ cd apps/desktop && npm ci && npm run tauri dev`,
   if (ua.includes('mac')) selectDlTab('macos');
   else if (ua.includes('win')) selectDlTab('windows');
 
-  // Progressively enhance links once a GitHub Release is published
+  // Progressively enhance links, heading, filenames, and verify commands once a GitHub Release is published
+  type ReleaseAsset = { name?: string; browser_download_url?: string };
+  const SAFE_ASSET = /^[A-Za-z0-9._-]+$/;
+  const SAFE_TAG = /^v?[0-9A-Za-z._-]+$/;
+  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const FALLBACK_RELEASES_URL = 'https://github.com/Authkestra/vault/releases';
+
+  function setVerifyCmd(platformId: string, cmd: string) {
+    const panel = document.querySelector<HTMLElement>(`[data-dl-panel="${platformId}"]`);
+    if (!panel) return;
+    const code = panel.querySelector<HTMLElement>('[data-verify-code]');
+    const copyBtn = panel.querySelector<HTMLButtonElement>('[data-dl-copy]');
+    if (code) code.textContent = cmd;
+    if (copyBtn) copyBtn.dataset.dlCopy = cmd;
+  }
+
+  function findSafeAsset(assets: ReleaseAsset[], suffix: string): ReleaseAsset | undefined {
+    return assets.find(
+      (item) =>
+        typeof item.name === 'string' &&
+        SAFE_ASSET.test(item.name) &&
+        item.name.endsWith(suffix) &&
+        typeof item.browser_download_url === 'string' &&
+        item.browser_download_url.length > 0,
+    );
+  }
+
   fetch('https://api.github.com/repos/Authkestra/vault/releases/latest', {
     headers: { Accept: 'application/vnd.github+json' },
   })
     .then((res) => (res.ok ? res.json() : null))
     .then((release) => {
       if (!release || !Array.isArray(release.assets)) return;
+      const assets = release.assets as ReleaseAsset[];
+      const releaseUrl =
+        typeof release.html_url === 'string' && release.html_url.length > 0
+          ? release.html_url
+          : FALLBACK_RELEASES_URL;
+
+      if (typeof release.tag_name === 'string' && SAFE_TAG.test(release.tag_name)) {
+        const heading = document.getElementById('download-heading');
+        if (heading) heading.textContent = `Download akv ${release.tag_name}`;
+      }
+
       document.querySelectorAll<HTMLAnchorElement>('[data-asset-match]').forEach((link) => {
         const needle = link.dataset.assetMatch;
         if (!needle) return;
-        const asset = release.assets.find((item: { name?: string; browser_download_url?: string }) =>
-          item.name && item.name.endsWith(needle) && item.browser_download_url,
-        );
-        if (asset) {
+        const asset = findSafeAsset(assets, needle);
+        if (asset && asset.browser_download_url && asset.name) {
           link.href = asset.browser_download_url;
+          if (link.dataset.showAssetName === 'true') {
+            const meta = link.querySelector<HTMLElement>('[data-asset-meta]');
+            if (meta) meta.textContent = asset.name;
+          }
+        } else {
+          link.href = releaseUrl;
         }
       });
+
+      const linuxDeb = findSafeAsset(assets, '.deb');
+      if (linuxDeb?.name) {
+        setVerifyCmd(
+          'linux',
+          `grep -E "  ${escapeRegex(linuxDeb.name)}$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./${linuxDeb.name}`,
+        );
+      }
+
+      const macCli = findSafeAsset(assets, 'aarch64-apple-darwin.tar.gz');
+      if (macCli?.name) {
+        setVerifyCmd(
+          'macos',
+          `grep -E "  ${escapeRegex(macCli.name)}$" SHA256SUMS.txt | shasum -a 256 -c -`,
+        );
+      }
+
+      const winCli = findSafeAsset(assets, 'x86_64-pc-windows-msvc.zip');
+      if (winCli?.name) {
+        setVerifyCmd('windows', `Get-FileHash .\\${winCli.name} -Algorithm SHA256`);
+      }
     })
     .catch(() => {
       // Keep default GitHub Releases fallback silently.

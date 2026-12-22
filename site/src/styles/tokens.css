@@ -14,8 +14,8 @@
   /* Emerald accent — spent strictly on primary actions, active states, and mark */
   --akv-accent: #10b981;
   --akv-accent-text: #34d399;
-  --akv-accent-fill: #059669;
-  --akv-accent-fill-hover: #047857;
+  --akv-accent-fill: #047857;
+  --akv-accent-fill-hover: #065f46;
   --akv-accent-subtle: rgba(16, 185, 129, 0.1);
   --akv-accent-border: rgba(16, 185, 129, 0.35);
 

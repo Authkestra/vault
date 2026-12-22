@@ -31,7 +31,7 @@ const chapters = [
         <a class="btn-secondary" href="#download">All platforms &amp; SHA256SUMS</a>
       </div>
 
-      <p class="meta-line tabular">v0.1.0 · Linux, macOS, Windows · Local-only · Zero telemetry</p>
+      <p id="hero-meta-line" class="meta-line tabular">v0.1.0 · Linux, macOS, Windows · Local-only · Zero telemetry</p>
     </div>
 
     <div class="demo-frame" data-active-chapter="scan">
@@ -97,55 +97,105 @@ const chapters = [
 
 <script>
   // OS-aware download CTA enhancement
+  type NavigatorWithUAData = Navigator & {
+    userAgentData?: {
+      getHighEntropyValues?: (hints: string[]) => Promise<{ architecture?: string }>;
+    };
+  };
+
   const dlBtn = document.getElementById('hero-download-btn') as HTMLAnchorElement | null;
   const dlLabel = document.getElementById('hero-download-label');
+  const heroMetaLine = document.getElementById('hero-meta-line');
   const ua = navigator.userAgent.toLowerCase();
+  const SAFE_TAG = /^v?[0-9A-Za-z._-]+$/;
 
-  let targetLabel = 'Download v0.1.0';
-  let assetMatcher: ((name: string) => boolean) | null = null;
-
-  if (ua.includes('mac')) {
-    targetLabel = 'Download for macOS (.dmg)';
-    assetMatcher = (n) => n.endsWith('aarch64.dmg') || n.endsWith('.dmg');
-  } else if (ua.includes('win')) {
-    targetLabel = 'Download for Windows (.msi)';
-    assetMatcher = (n) => n.endsWith('.msi') || n.endsWith('.exe');
-  } else if (ua.includes('linux')) {
-    targetLabel = 'Download for Linux (.deb)';
-    assetMatcher = (n) => n.endsWith('.deb');
+  async function resolvePlatformTarget(): Promise<{
+    label: string;
+    matcher: ((name: string) => boolean) | null;
+  }> {
+    if (ua.includes('mac')) {
+      try {
+        const nav = navigator as NavigatorWithUAData;
+        const info = await nav.userAgentData?.getHighEntropyValues?.(['architecture']);
+        const arch = info?.architecture?.toLowerCase();
+        if (arch === 'arm') {
+          return {
+            label: 'Download for macOS (Apple Silicon)',
+            matcher: (n) => n.endsWith('aarch64.dmg'),
+          };
+        }
+        if (arch === 'x86') {
+          return {
+            label: 'Download for macOS (Intel)',
+            matcher: (n) => n.endsWith('x64.dmg'),
+          };
+        }
+      } catch {
+        // Fall through to safe Releases fallback when architecture detection fails.
+      }
+      return { label: 'Download for macOS', matcher: null };
+    }
+    if (ua.includes('win')) {
+      return {
+        label: 'Download for Windows (.msi)',
+        matcher: (n) => n.endsWith('.msi') || n.endsWith('.exe'),
+      };
+    }
+    if (ua.includes('linux')) {
+      return {
+        label: 'Download for Linux (.deb)',
+        matcher: (n) => n.endsWith('.deb'),
+      };
+    }
+    return { label: 'Download v0.1.0', matcher: null };
   }
 
-  if (dlLabel) dlLabel.textContent = targetLabel;
+  resolvePlatformTarget().then(({ label: targetLabel, matcher: assetMatcher }) => {
+    if (dlLabel) dlLabel.textContent = targetLabel;
 
-  if (dlBtn && assetMatcher) {
     fetch('https://api.github.com/repos/Authkestra/vault/releases/latest', {
       headers: { Accept: 'application/vnd.github+json' },
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((release) => {
-        if (!release || !Array.isArray(release.assets)) return;
-        const match = release.assets.find(
-          (a: { name?: string; browser_download_url?: string }) =>
-            a.name && assetMatcher!(a.name) && a.browser_download_url,
-        );
-        if (match) {
-          dlBtn.href = match.browser_download_url;
-          if (dlLabel && release.tag_name) {
-            dlLabel.textContent = targetLabel.replace('v0.1.0', release.tag_name);
+        if (!release) return;
+        const tag =
+          typeof release.tag_name === 'string' && SAFE_TAG.test(release.tag_name)
+            ? release.tag_name
+            : null;
+        if (tag && heroMetaLine) {
+          heroMetaLine.textContent = `${tag} · Linux, macOS, Windows · Local-only · Zero telemetry`;
+        }
+        if (dlLabel && tag && targetLabel.includes('v0.1.0')) {
+          dlLabel.textContent = targetLabel.replace('v0.1.0', tag);
+        }
+        if (!dlBtn) return;
+        if (assetMatcher && Array.isArray(release.assets)) {
+          const match = release.assets.find(
+            (a: { name?: string; browser_download_url?: string }) =>
+              a.name && assetMatcher(a.name) && a.browser_download_url,
+          );
+          if (match) {
+            dlBtn.href = match.browser_download_url;
+            return;
           }
+        }
+        if (typeof release.html_url === 'string' && release.html_url.length > 0) {
+          dlBtn.href = release.html_url;
         }
       })
       .catch(() => {
         // Keep GitHub Releases fallback silently.
       });
-  }
+  });
 
-  // Video & chapter controller with reduced-motion still fallback
+  // Video & chapter controller with reduced-motion and error still fallback
   const video = document.getElementById('akv-demo-video') as HTMLVideoElement | null;
   const still = document.getElementById('akv-demo-still') as HTMLImageElement | null;
   const playbackBtn = document.getElementById('demo-playback-btn') as HTMLButtonElement | null;
   const chapterBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.chapter-btn'));
   const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let stillMode = prefersReduced;
 
   function setActiveChapter(id: string) {
     chapterBtns.forEach((btn) => {
@@ -167,12 +217,28 @@ const chapters = [
     if (label) label.textContent = paused ? 'Play' : 'Pause';
   }
 
-  if (prefersReduced && video && still) {
-    video.pause();
-    video.hidden = true;
-    still.hidden = false;
+  function enterStillMode(chapterId = 'fix') {
+    stillMode = true;
+    const targetBtn = chapterBtns.find((b) => b.dataset.chapterId === chapterId) || chapterBtns[0];
+    if (video) {
+      video.pause();
+      video.hidden = true;
+    }
+    if (still) {
+      if (targetBtn?.dataset.chapterStill) still.src = targetBtn.dataset.chapterStill;
+      if (targetBtn?.dataset.chapterAlt) still.alt = targetBtn.dataset.chapterAlt;
+      still.hidden = false;
+    }
     if (playbackBtn) playbackBtn.hidden = true;
-    setActiveChapter('fix');
+    setActiveChapter(targetBtn?.dataset.chapterId || chapterId);
+  }
+
+  if (prefersReduced) {
+    enterStillMode('fix');
+  } else if (video) {
+    updatePlaybackUI(video.paused);
+    video.addEventListener('play', () => updatePlaybackUI(false));
+    video.addEventListener('pause', () => updatePlaybackUI(true));
   }
 
   chapterBtns.forEach((btn) => {
@@ -181,7 +247,7 @@ const chapters = [
       const time = Number(btn.dataset.chapterTime || '0');
       setActiveChapter(id);
 
-      if (prefersReduced && still) {
+      if (stillMode && still) {
         still.src = btn.dataset.chapterStill || still.src;
         still.alt = btn.dataset.chapterAlt || still.alt;
         return;
@@ -190,8 +256,7 @@ const chapters = [
       if (video) {
         video.currentTime = time;
         if (video.paused) {
-          video.play().catch(() => {});
-          updatePlaybackUI(false);
+          video.play().then(() => updatePlaybackUI(false)).catch(() => updatePlaybackUI(true));
         }
       }
     });
@@ -215,20 +280,17 @@ const chapters = [
     });
 
     video.addEventListener('error', () => {
-      if (still) {
-        video.hidden = true;
-        still.hidden = false;
-        if (playbackBtn) playbackBtn.hidden = true;
-        setActiveChapter('fix');
-      }
+      if (still) enterStillMode('fix');
+    });
+    video.querySelector('source')?.addEventListener('error', () => {
+      if (still) enterStillMode('fix');
     });
   }
 
   playbackBtn?.addEventListener('click', () => {
-    if (!video) return;
+    if (!video || stillMode) return;
     if (video.paused) {
-      video.play().catch(() => {});
-      updatePlaybackUI(false);
+      video.play().then(() => updatePlaybackUI(false)).catch(() => updatePlaybackUI(true));
     } else {
       video.pause();
       updatePlaybackUI(true);

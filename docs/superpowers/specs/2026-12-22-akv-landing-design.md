@@ -16,7 +16,7 @@ Match the actual `apps/desktop` Tauri application so the website and downloaded 
 
 - Ground `#0e0f12`, surface pane `#14161a`, elevated `#1b1e24`, hairline border `#22252d`, interactive border `#303542`.
 - Primary text `#f3f4f6`, body text `#8b92a1`, muted `#646b7a`.
-- Emerald accent `#10b981` (`#059669` filled primary button background with `#ffffff` text for WCAG AA contrast; `#34d399` / `#10b981` for text, focus rings, and active borders).
+- Emerald accent `#10b981` (`#047857` filled primary button background, hover `#065f46`, with `#ffffff` text for WCAG AA contrast; `#34d399` / `#10b981` for text, focus rings, and active borders).
 - Severity hues (red/amber/sky) used only inside scanner and diff previews.
 - Self-hosted `Inter Variable` and `JetBrains Mono Variable` via `@fontsource-variable/*`.
 - Structural restraint: 1px hairline panes, zero fake macOS window dots, zero pulsing `"LIVE RECORDING"` pills, zero all-caps eyebrow labels, no decorative emojis.
