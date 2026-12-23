@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/Authkestra/vault/compare/v0.1.2...v0.1.3) - 2026-12-23
+
+### Other
+
+- *(license)* relicense repository to Apache-2.0 ([#11](https://github.com/Authkestra/vault/pull/11))
+
 ## [0.1.2](https://github.com/Authkestra/vault/compare/v0.1.1...v0.1.2) - 2026-12-22
 
 ### Fixed
