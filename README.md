@@ -136,9 +136,6 @@ Neither table has a column for raw secret values.
 
 ## License
 
-Authkestra Vault uses a split Open-Core license:
+Authkestra Vault (core library, CLI, desktop application, and website) is licensed under the Apache License, Version 2.0.
 
-- Core library and CLI (`crates/authkestra-vault-core`, `crates/akv-cli`): `MIT OR Apache-2.0`
-- Desktop application (`apps/desktop`): `FSL-1.1-MIT` (each version converts to MIT two years after release)
-
-See [`LICENSE.md`](LICENSE.md) for details.
+See [`LICENSE`](LICENSE) for the full text.
