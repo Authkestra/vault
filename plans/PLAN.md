@@ -1,12 +1,12 @@
 # Authkestra Vault (V1) — Master Implementation Plan
 
-> **Repository source of truth.** This `PLAN.md` in the repository root takes precedence over the existing code.
+> **Repository source of truth.** This `plans/PLAN.md` takes precedence over the existing code.
 > Where the current code conflicts with the workspace structure, public APIs, types, or behavior described here, follow this plan and refactor or replace the existing code to match it.
 > Do not preserve legacy modules, exports, file layouts, or UI structure solely for compatibility with the pre-plan code.
 
 ## Global Rules for the Coding Agent
 1. **Work strictly one phase at a time.** Run the phase's verification command before moving on.
-2. **Plan Wins Over Existing Code:** When `PLAN.md` and the current implementation disagree, the plan is authoritative. Migrate or replace the existing code rather than letting it redefine the plan's contracts, structure, or behavior.
+2. **Plan Wins Over Existing Code:** When `plans/PLAN.md` and the current implementation disagree, the plan is authoritative. Migrate or replace the existing code rather than letting it redefine the plan's contracts, structure, or behavior.
 3. **Zero-Leakage Invariant:** NEVER write, log, or persist raw secret values into SQLite, stdout logs, or panic messages. Only store `SHA-256` fingerprints and masked previews (e.g., `sk-proj-...8f2a`).
 4. **Non-Destructive Edits:** Any automated fix that modifies a user file (`.gitignore`, `.mcp.json`, Claude Code settings) MUST first generate a diff/preview and create a `.bak` backup or write atomically.
 5. **100% Local-First:** No telemetry, no external HTTP calls, no cloud dependencies.
