@@ -69,6 +69,10 @@ pub enum FixError {
     KeyringAccountConflict { service: String, account: String },
     #[error("cannot store secret in the OS keyring: {0}")]
     Keyring(#[from] crate::keyring_store::KeyringError),
+    #[error(
+        "OS keyring verification failed for '{service}/{account}': the stored secret could not be read back or did not match; the file was left unchanged"
+    )]
+    KeyringVerification { service: String, account: String },
 }
 
 /// Build a preview for a V1 [`FixAction`] without modifying disk.
@@ -113,7 +117,11 @@ pub fn preview_fix(action: &FixAction) -> Result<FixPreview, FixError> {
     }
 }
 
-/// Apply a V1 [`FixAction`], creating a `.bak` backup and writing atomically.
+/// Apply a V1 [`FixAction`].
+///
+/// File edits create a `.bak` backup and write atomically. Keyring migration
+/// writes atomically without a backup because the value is recoverable from
+/// the OS keyring.
 pub fn apply_fix(action: &FixAction) -> Result<(), FixError> {
     match action {
         FixAction::AddToGitignore { repo_root, pattern } => {
@@ -240,6 +248,15 @@ fn apply_move_to_keyring(
     }
 
     crate::keyring_store::set_secret(service, account, &candidate.value)?;
+    match crate::keyring_store::get_secret(service, account)? {
+        Some(stored) if fingerprint_secret(&stored) == fingerprint => {}
+        _ => {
+            return Err(FixError::KeyringVerification {
+                service: service.to_owned(),
+                account: account.to_owned(),
+            });
+        }
+    }
 
     let after = rewired.unwrap_or(probe);
 
@@ -255,12 +272,7 @@ fn apply_move_to_keyring(
         });
     }
 
-    apply_planned_fix(&PlannedFix {
-        path: path.to_path_buf(),
-        before: contents,
-        after,
-        changed: true,
-    })
+    write_atomic(path, after.as_bytes())
 }
 
 /// Wrap every stdio MCP server that uses `placeholder` in `akv run --`, so the
@@ -880,10 +892,10 @@ fn read_optional_string(path: &Path) -> Result<(String, bool), FixError> {
 
 fn apply_planned_fix(plan: &PlannedFix) -> Result<(), FixError> {
     ensure_parent_directory(&plan.path)?;
-    let backup_path = exact_backup_path(&plan.path);
     if plan.path.exists() {
+        let backup_path = unused_backup_path(&plan.path);
         fs::copy(&plan.path, &backup_path).map_err(|source| FixError::Write {
-            path: backup_path.clone(),
+            path: backup_path,
             source,
         })?;
     }
@@ -907,6 +919,22 @@ fn exact_backup_path(path: &Path) -> PathBuf {
     let mut backup = path.as_os_str().to_os_string();
     backup.push(".bak");
     PathBuf::from(backup)
+}
+
+fn unused_backup_path(path: &Path) -> PathBuf {
+    let base = exact_backup_path(path);
+    if !base.exists() {
+        return base;
+    }
+    for suffix in 1u32.. {
+        let mut candidate = base.as_os_str().to_os_string();
+        candidate.push(format!(".{suffix}"));
+        let candidate = PathBuf::from(candidate);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!("u32 exhausted while selecting a backup path")
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), FixError> {
@@ -1075,6 +1103,34 @@ mod tests {
     }
 
     #[test]
+    fn v1_claude_deny_preserves_existing_backup_when_bak_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = directory.path().join("settings.json");
+        let backup = directory.path().join("settings.json.bak");
+        let original = "{\"permissions\":{\"deny\":[]}}\n";
+        let older_backup = "{\"permissions\":{\"deny\":[\"Read(old/**)\"]}}\n";
+        fs::write(&settings, original).unwrap();
+        fs::write(&backup, older_backup).unwrap();
+        let action = FixAction::AddClaudeDenyRule {
+            settings_path: settings.to_string_lossy().into_owned(),
+            rule: "Read(.env*)".to_owned(),
+        };
+
+        apply_fix(&action).unwrap();
+
+        assert_eq!(fs::read_to_string(&backup).unwrap(), older_backup);
+        assert_eq!(
+            fs::read_to_string(directory.path().join("settings.json.bak.1")).unwrap(),
+            original
+        );
+        let applied: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            applied["permissions"]["deny"],
+            serde_json::json!(["Read(.env*)"])
+        );
+    }
+
+    #[test]
     fn move_to_keyring_preview_is_clear_and_apply_migrates_secret() {
         use_mock_keyring();
         let directory = tempfile::tempdir().unwrap();
@@ -1116,10 +1172,39 @@ mod tests {
             format!("OTHER=keep\nOPENAI_API_KEY=keyring://{service}/{account}\nTRAILING=value\n")
         );
         assert!(!updated.contains(secret));
+        assert!(!directory.path().join(".env.bak").exists());
+    }
+
+    #[test]
+    fn move_to_keyring_leaves_existing_backup_files_untouched() {
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let env_file = directory.path().join(".env");
+        let backup = directory.path().join(".env.bak");
+        let secret = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx";
+        fs::write(&env_file, format!("OPENAI_API_KEY={secret}\n")).unwrap();
+        fs::write(&backup, "OLDER BACKUP\n").unwrap();
+
+        let service = "akv-test-existing-backup";
+        let account = "openai-existing-backup";
+        let action = FixAction::MoveToKeyring {
+            finding_id: "finding-existing-backup".to_owned(),
+            file_path: env_file.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(secret),
+            service: service.to_owned(),
+            account: account.to_owned(),
+        };
+
+        apply_fix(&action).unwrap();
+
         assert_eq!(
-            fs::read_to_string(directory.path().join(".env.bak")).unwrap(),
-            original
+            crate::keyring_store::get_secret(service, account)
+                .unwrap()
+                .as_deref(),
+            Some(secret)
         );
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "OLDER BACKUP\n");
     }
 
     #[test]
