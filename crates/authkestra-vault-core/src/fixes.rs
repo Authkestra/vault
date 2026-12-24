@@ -892,10 +892,10 @@ fn read_optional_string(path: &Path) -> Result<(String, bool), FixError> {
 
 fn apply_planned_fix(plan: &PlannedFix) -> Result<(), FixError> {
     ensure_parent_directory(&plan.path)?;
-    let backup_path = exact_backup_path(&plan.path);
     if plan.path.exists() {
+        let backup_path = unused_backup_path(&plan.path);
         fs::copy(&plan.path, &backup_path).map_err(|source| FixError::Write {
-            path: backup_path.clone(),
+            path: backup_path,
             source,
         })?;
     }
@@ -919,6 +919,22 @@ fn exact_backup_path(path: &Path) -> PathBuf {
     let mut backup = path.as_os_str().to_os_string();
     backup.push(".bak");
     PathBuf::from(backup)
+}
+
+fn unused_backup_path(path: &Path) -> PathBuf {
+    let base = exact_backup_path(path);
+    if !base.exists() {
+        return base;
+    }
+    for suffix in 1u32.. {
+        let mut candidate = base.as_os_str().to_os_string();
+        candidate.push(format!(".{suffix}"));
+        let candidate = PathBuf::from(candidate);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!("u32 exhausted while selecting a backup path")
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), FixError> {
@@ -1083,6 +1099,34 @@ mod tests {
         assert_eq!(
             reapplied["permissions"]["deny"].as_array().unwrap().len(),
             2
+        );
+    }
+
+    #[test]
+    fn v1_claude_deny_preserves_existing_backup_when_bak_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = directory.path().join("settings.json");
+        let backup = directory.path().join("settings.json.bak");
+        let original = "{\"permissions\":{\"deny\":[]}}\n";
+        let older_backup = "{\"permissions\":{\"deny\":[\"Read(old/**)\"]}}\n";
+        fs::write(&settings, original).unwrap();
+        fs::write(&backup, older_backup).unwrap();
+        let action = FixAction::AddClaudeDenyRule {
+            settings_path: settings.to_string_lossy().into_owned(),
+            rule: "Read(.env*)".to_owned(),
+        };
+
+        apply_fix(&action).unwrap();
+
+        assert_eq!(fs::read_to_string(&backup).unwrap(), older_backup);
+        assert_eq!(
+            fs::read_to_string(directory.path().join("settings.json.bak.1")).unwrap(),
+            original
+        );
+        let applied: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            applied["permissions"]["deny"],
+            serde_json::json!(["Read(.env*)"])
         );
     }
 

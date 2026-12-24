@@ -72,6 +72,9 @@ export default function FixDrawer({
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applied, setApplied] = useState(false);
+  const [appliedActionKind, setAppliedActionKind] = useState<FixKind | null>(
+    null,
+  );
   const [appliedPendingKey, setAppliedPendingKey] = useState<string | null>(
     null,
   );
@@ -213,6 +216,7 @@ export default function FixDrawer({
           setPreviewLoading(true);
           setPreviewMode("diff");
           setApplied(false);
+          setAppliedActionKind(null);
           setApplyError(null);
         }
       }
@@ -273,6 +277,7 @@ export default function FixDrawer({
     setPreviewLoading(true);
     setPreviewMode("diff");
     setApplied(false);
+    setAppliedActionKind(null);
     setApplyError(null);
   }
 
@@ -300,15 +305,18 @@ export default function FixDrawer({
     if (!selectedAction || !findingId || previewUnchanged) {
       return;
     }
+    const actionKind = selectedAction.kind;
 
     setApplying(true);
     setApplyError(null);
+    setAppliedActionKind(null);
     setAppliedPendingKey(null);
 
     try {
       const result = await invoke<ApplyFixResult>("apply_fix", {
         request: selectedAction,
       });
+      setAppliedActionKind(actionKind);
       setApplied(true);
       if (result?.pending_vault_meta) {
         const warning =
@@ -523,7 +531,7 @@ export default function FixDrawer({
             className="rounded-lg border border-emerald-500/35 bg-emerald-500/[0.08] p-3 text-[12px] text-emerald-300"
           >
             <p className="font-semibold">Fix applied</p>
-            {selectedAction?.kind === "move_to_keyring" ? (
+            {appliedActionKind === "move_to_keyring" ? (
               <p className="mt-0.5 text-[11.5px] text-emerald-200/80">
                 The secret is stored in the OS keyring and replaced with a
                 keyring reference. No <code className="font-mono">.bak</code>{" "}
