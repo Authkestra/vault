@@ -159,10 +159,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { label: linux,        platform: ubuntu-22.04,   target: x86_64-unknown-linux-gnu, cli_args: '',                              cli_bin: target/release/akv,                      args: '--config src-tauri/tauri.release-linux.conf.json -- --locked' }
-          - { label: macos-arm64,  platform: macos-latest,   target: aarch64-apple-darwin,     cli_args: '--target aarch64-apple-darwin', cli_bin: target/aarch64-apple-darwin/release/akv, args: '--target aarch64-apple-darwin -- --locked' }
-          - { label: macos-x64,    platform: macos-latest,   target: x86_64-apple-darwin,      cli_args: '--target x86_64-apple-darwin',  cli_bin: target/x86_64-apple-darwin/release/akv,  args: '--target x86_64-apple-darwin -- --locked' }
-          - { label: windows,      platform: windows-latest, target: x86_64-pc-windows-msvc,   cli_args: '',                              cli_bin: target/release/akv.exe,                  args: '-- --locked' }
+          - { label: linux,   platform: ubuntu-22.04,   target: x86_64-unknown-linux-gnu, cli_args: '', cli_bin: target/release/akv,     args: '--config src-tauri/tauri.release-linux.conf.json -- --locked' }
+          - { label: macos,   platform: macos-latest,   target: '',                       cli_args: '', cli_bin: '',                      args: '' }
+          - { label: windows, platform: windows-latest, target: x86_64-pc-windows-msvc,   cli_args: '', cli_bin: target/release/akv.exe, args: '-- --locked' }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -191,7 +190,13 @@ jobs:
 
       - name: Build akv CLI
         shell: bash
-        run: cargo build --release --locked -p akv-cli ${{ matrix.cli_args }}
+        run: |
+          if [ "${{ matrix.label }}" = "macos" ]; then
+            cargo build --release --locked -p akv-cli --target aarch64-apple-darwin
+            cargo build --release --locked -p akv-cli --target x86_64-apple-darwin
+          else
+            cargo build --release --locked -p akv-cli ${{ matrix.cli_args }}
+          fi
 
       - name: Package akv CLI (Unix)
         id: package_cli_unix
@@ -199,9 +204,22 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-cli
-          archive="dist-cli/akv-${ASSET_TAG}-${{ matrix.target }}.tar.gz"
-          tar -czf "$archive" -C "$(dirname "${{ matrix.cli_bin }}")" "$(basename "${{ matrix.cli_bin }}")"
-          echo "archive_path=$archive" >> "$GITHUB_OUTPUT"
+          if [ "${{ matrix.label }}" = "macos" ]; then
+            targets=(aarch64-apple-darwin x86_64-apple-darwin)
+            bins=(target/aarch64-apple-darwin/release/akv target/x86_64-apple-darwin/release/akv)
+          else
+            targets=("${{ matrix.target }}")
+            bins=("${{ matrix.cli_bin }}")
+          fi
+          echo "archive_paths<<EOF_CLI_ARCHIVES" >> "$GITHUB_OUTPUT"
+          for i in "${!targets[@]}"; do
+            target="${targets[$i]}"
+            bin="${bins[$i]}"
+            archive="dist-cli/akv-${ASSET_TAG}-${target}.tar.gz"
+            tar -czf "$archive" -C "$(dirname "$bin")" "$(basename "$bin")"
+            echo "$archive" >> "$GITHUB_OUTPUT"
+          done
+          echo "EOF_CLI_ARCHIVES" >> "$GITHUB_OUTPUT"
 
       - name: Package akv CLI (Windows)
         id: package_cli_windows
@@ -211,11 +229,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
           $archive = "dist-cli/akv-$env:ASSET_TAG-${{ matrix.target }}.zip"
           Compress-Archive -Path "${{ matrix.cli_bin }}" -DestinationPath $archive -Force
-          "archive_path=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "archive_paths<<EOF_CLI_ARCHIVES" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $archive | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "EOF_CLI_ARCHIVES" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Build and upload installers to draft release
         id: tauri_release
-        if: needs.verify.outputs.is_release == 'true'
+        if: needs.verify.outputs.is_release == 'true' && matrix.label != 'macos'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -238,9 +258,35 @@ jobs:
           retryAttempts: 3
           args: ${{ matrix.args }}
 
+      - name: Build and upload installers to draft release (macOS arm64)
+        id: tauri_release_macos_arm64
+        if: needs.verify.outputs.is_release == 'true' && matrix.label == 'macos'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          releaseId: ${{ needs.verify.outputs.release_id }}
+          uploadUpdaterJson: false
+          retryAttempts: 3
+          args: '--target aarch64-apple-darwin -- --locked'
+
+      - name: Build and upload installers to draft release (macOS x64)
+        id: tauri_release_macos_x64
+        if: needs.verify.outputs.is_release == 'true' && matrix.label == 'macos'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          releaseId: ${{ needs.verify.outputs.release_id }}
+          uploadUpdaterJson: false
+          retryAttempts: 3
+          args: '--target x86_64-apple-darwin -- --locked'
+
       - name: Build desktop bundles (dry run)
         id: tauri_dry_run
-        if: needs.verify.outputs.is_release != 'true'
+        if: needs.verify.outputs.is_release != 'true' && matrix.label != 'macos'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -248,22 +294,47 @@ jobs:
           projectPath: apps/desktop
           args: ${{ matrix.args }}
 
+      - name: Build desktop bundles (dry run, macOS arm64)
+        id: tauri_dry_run_macos_arm64
+        if: needs.verify.outputs.is_release != 'true' && matrix.label == 'macos'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          args: '--target aarch64-apple-darwin -- --locked'
+
+      - name: Build desktop bundles (dry run, macOS x64)
+        id: tauri_dry_run_macos_x64
+        if: needs.verify.outputs.is_release != 'true' && matrix.label == 'macos'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          args: '--target x86_64-apple-darwin -- --locked'
+
       - name: Collect built artifacts
         id: artifacts
         shell: bash
         env:
-          ARTIFACT_PATHS: ${{ steps.tauri_release.outputs.artifactPaths || steps.tauri_dry_run.outputs.artifactPaths }}
-          CLI_ARCHIVE: ${{ steps.package_cli_unix.outputs.archive_path || steps.package_cli_windows.outputs.archive_path }}
+          ARTIFACT_PATHS: ${{ steps.tauri_release.outputs.artifactPaths || steps.tauri_dry_run.outputs.artifactPaths || steps.tauri_release_macos_arm64.outputs.artifactPaths || steps.tauri_dry_run_macos_arm64.outputs.artifactPaths }}
+          ADDITIONAL_ARTIFACT_PATHS: ${{ steps.tauri_release_macos_x64.outputs.artifactPaths || steps.tauri_dry_run_macos_x64.outputs.artifactPaths }}
+          CLI_ARCHIVES: ${{ steps.package_cli_unix.outputs.archive_paths || steps.package_cli_windows.outputs.archive_paths }}
         run: |
           node -e '
             const fs = require("fs");
             const path = require("path");
-            const raw = process.env.ARTIFACT_PATHS || "[]";
-            const parsed = JSON.parse(raw);
-            if (!Array.isArray(parsed)) {
-              console.error("ARTIFACT_PATHS must be a JSON array");
-              process.exit(1);
-            }
+            const parsePaths = (name) => {
+              const raw = process.env[name] || "[]";
+              const parsed = JSON.parse(raw);
+              if (!Array.isArray(parsed)) {
+                console.error(`${name} must be a JSON array`);
+                process.exit(1);
+              }
+              return parsed;
+            };
+            const parsed = [...parsePaths("ARTIFACT_PATHS"), ...parsePaths("ADDITIONAL_ARTIFACT_PATHS")];
             const normalize = (p) => path.resolve(p).replace(/\\/g, "/");
             const installers = parsed
               .filter((p) => {
@@ -282,12 +353,21 @@ jobs:
               console.error("No installer files found in ARTIFACT_PATHS");
               process.exit(1);
             }
-            const cliArchive = process.env.CLI_ARCHIVE;
-            if (!cliArchive || !fs.existsSync(cliArchive) || !fs.statSync(cliArchive).isFile()) {
-              console.error("CLI_ARCHIVE missing or not a file:", cliArchive);
+            const cliArchives = (process.env.CLI_ARCHIVES || "")
+              .split(/\r?\n/)
+              .map((p) => p.trim())
+              .filter(Boolean);
+            if (cliArchives.length === 0) {
+              console.error("CLI_ARCHIVES is empty");
               process.exit(1);
             }
-            const files = [...new Set([...installers, normalize(cliArchive)])];
+            for (const cliArchive of cliArchives) {
+              if (!fs.existsSync(cliArchive) || !fs.statSync(cliArchive).isFile()) {
+                console.error("CLI archive missing or not a file:", cliArchive);
+                process.exit(1);
+              }
+            }
+            const files = [...new Set([...installers, ...cliArchives.map(normalize)])];
             console.log("Collected artifacts:");
             for (const f of files) {
               console.log(" -", f);
@@ -313,12 +393,16 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ARCHIVE_PATH: ${{ steps.package_cli_unix.outputs.archive_path || steps.package_cli_windows.outputs.archive_path }}
+          ARCHIVE_PATHS: ${{ steps.package_cli_unix.outputs.archive_paths || steps.package_cli_windows.outputs.archive_paths }}
           TARGET_TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          gh release upload "$TARGET_TAG" "$ARCHIVE_PATH" \
-            --repo "${{ github.repository }}" \
-            --clobber
+          while IFS= read -r archive; do
+            archive="${archive%$'\r'}"
+            [ -n "$archive" ] || continue
+            gh release upload "$TARGET_TAG" "$archive" \
+              --repo "${{ github.repository }}" \
+              --clobber
+          done <<< "$ARCHIVE_PATHS"
 
       - name: Attest build provenance
         if: needs.verify.outputs.is_release == 'true'
