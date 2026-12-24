@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/Authkestra/vault/compare/v0.1.3...v0.2.0) - 2026-12-24
+
+### Added
+
+- *(cli)* add pre-tool-use agent hook ([#21](https://github.com/Authkestra/vault/pull/21))
+- *(cli)* add akv mcp server ([#20](https://github.com/Authkestra/vault/pull/20))
+- *(cli)* add scan CI mode and no plaintext keyring backups ([#18](https://github.com/Authkestra/vault/pull/18))
+
+### Fixed
+
+- *(core)* launch MCP servers through akv run ([#14](https://github.com/Authkestra/vault/pull/14))
+- *(core)* stop writing plaintext backups on keyring migration ([#16](https://github.com/Authkestra/vault/pull/16))
+
 ## [0.1.3](https://github.com/Authkestra/vault/compare/v0.1.2...v0.1.3) - 2026-12-23
 
 ### Other
