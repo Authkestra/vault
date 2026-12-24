@@ -405,7 +405,11 @@ mod tests {
         assert_eq!(result["isError"], false);
         let text = result["content"][0]["text"].as_str().unwrap();
         let findings: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(findings[0]["file_path"], "nested/.env");
+        let expected_path = Path::new("nested").join(".env");
+        assert_eq!(
+            findings[0]["file_path"],
+            expected_path.to_string_lossy().as_ref()
+        );
         assert_eq!(findings[0]["key_name"], "CUSTOM_API_KEY");
         assert_eq!(findings[0]["rule_id"], "generic-env-secret");
         assert!(!text.contains(GENERIC_SECRET));
