@@ -2,13 +2,14 @@
 //! memory, manages keyring entries, and runs masked secret scans.
 
 mod env;
+mod scan;
 mod tty;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use authkestra_vault_core::{DEFAULT_KEYRING_SERVICE, Finding, ScanConfig, Severity};
+use authkestra_vault_core::DEFAULT_KEYRING_SERVICE;
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -52,6 +53,12 @@ enum Commands {
     Scan {
         /// Directories to scan (defaults to the current directory).
         paths: Vec<PathBuf>,
+        /// Exit 1 if any finding is at or above this severity.
+        #[arg(long, value_enum)]
+        fail_on: Option<scan::FailOn>,
+        /// Scan staged Git content instead of the working tree.
+        #[arg(long)]
+        staged: bool,
     },
 }
 
@@ -86,10 +93,17 @@ fn dispatch(command: Commands) -> Result<i32, Box<dyn std::error::Error>> {
             delete_command(&service, &account)?;
             Ok(0)
         }
-        Commands::Scan { paths } => {
-            scan_command(paths)?;
-            Ok(0)
-        }
+        Commands::Scan {
+            paths,
+            fail_on,
+            staged,
+        } => match scan::scan_command(paths, fail_on, staged) {
+            Ok(code) => Ok(code),
+            Err(error) => {
+                eprintln!("akv: {error}");
+                Ok(2)
+            }
+        },
     }
 }
 
@@ -147,74 +161,9 @@ fn delete_command(service: &str, account: &str) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-fn scan_command(paths: Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let roots = if paths.is_empty() {
-        vec![".".to_owned()]
-    } else {
-        paths
-            .into_iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect()
-    };
-
-    let config = ScanConfig {
-        roots,
-        ..ScanConfig::default()
-    };
-
-    let mut high = 0usize;
-    let mut medium = 0usize;
-    let mut low = 0usize;
-
-    let total = authkestra_vault_core::scanner::scan_directories(&config, |finding| {
-        match finding.severity {
-            Severity::High => high += 1,
-            Severity::Medium => medium += 1,
-            Severity::Low => low += 1,
-        }
-        println!("{}", format_finding_line(&finding));
-    })?;
-
-    if total == 0 {
-        println!("No exposed secrets found.");
-    } else {
-        println!("Found {total} exposed secret(s) ({high} high, {medium} medium, {low} low).");
-    }
-    Ok(())
-}
-
-fn format_finding_line(finding: &Finding) -> String {
-    let severity = match finding.severity {
-        Severity::High => "HIGH",
-        Severity::Medium => "MEDIUM",
-        Severity::Low => "LOW",
-    };
-
-    let location = match finding.line_number {
-        Some(line) => format!("{}:{line}", finding.file_path),
-        None => finding.file_path.clone(),
-    };
-
-    let mut parts = vec![format!("[{severity}]"), location];
-    if let Some(key_name) = &finding.key_name {
-        parts.push(key_name.clone());
-    }
-    parts.push(format!("({})", finding.rule_id));
-    parts.push(finding.masked_preview.clone());
-
-    if finding.is_git_tracked {
-        parts.push("[git-tracked]".to_owned());
-    } else if !finding.is_git_ignored {
-        parts.push("[unignored]".to_owned());
-    }
-
-    parts.join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authkestra_vault_core::FindingCategory;
     use authkestra_vault_core::keyring_store::set_secret;
     use authkestra_vault_core::keyring_store::test_support::use_mock_keyring;
     use env::{EnvError, load_dotenv_entries, parse_secret_ref, resolve_env};
@@ -426,8 +375,29 @@ mod tests {
 
         let scan_cli = Cli::try_parse_from(["akv", "scan", "path1", "path2"]).unwrap();
         match scan_cli.command {
-            Commands::Scan { paths } => {
+            Commands::Scan {
+                paths,
+                fail_on,
+                staged,
+            } => {
                 assert_eq!(paths, vec![PathBuf::from("path1"), PathBuf::from("path2")]);
+                assert_eq!(fail_on, None);
+                assert!(!staged);
+            }
+            other => panic!("expected Scan, got {other:?}"),
+        }
+
+        let staged_cli =
+            Cli::try_parse_from(["akv", "scan", "--staged", "--fail-on", "medium"]).unwrap();
+        match staged_cli.command {
+            Commands::Scan {
+                paths,
+                fail_on,
+                staged,
+            } => {
+                assert!(paths.is_empty());
+                assert_eq!(fail_on, Some(scan::FailOn::Medium));
+                assert!(staged);
             }
             other => panic!("expected Scan, got {other:?}"),
         }
@@ -440,34 +410,6 @@ mod tests {
 
         let error = tty::read_secret_from_reader(Cursor::new("\n")).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-    }
-
-    #[test]
-    fn format_finding_line_includes_metadata_and_only_masked_preview() {
-        let raw_secret = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx";
-        let finding = Finding {
-            id: "finding-1".to_owned(),
-            fingerprint: "deadbeef".to_owned(),
-            file_path: ".env".to_owned(),
-            line_number: Some(4),
-            key_name: Some("OPENAI_API_KEY".to_owned()),
-            masked_preview: "sk-proj...UvWx".to_owned(),
-            rule_id: "openai-key".to_owned(),
-            severity: Severity::High,
-            category: FindingCategory::HardcodedSecret,
-            is_git_ignored: false,
-            is_git_tracked: false,
-            snoozed: false,
-        };
-
-        let line = format_finding_line(&finding);
-        assert!(line.contains("[HIGH]"));
-        assert!(line.contains(".env:4"));
-        assert!(line.contains("OPENAI_API_KEY"));
-        assert!(line.contains("(openai-key)"));
-        assert!(line.contains("sk-proj...UvWx"));
-        assert!(line.contains("[unignored]"));
-        assert!(!line.contains(raw_secret));
     }
 
     #[test]
