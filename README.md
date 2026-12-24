@@ -73,7 +73,9 @@ When no path is passed, `akv scan` scans the current directory (`.`). Output con
 
 ### 2. Migrate a secret to the OS keyring
 
-Select a finding in **Scanner** to open the right inspector, then choose **Move to OS keyring**. `akv` previews the masked diff, writes a `.bak` backup, stores the value in the OS keyring under service `akv`, and replaces the plaintext assignment with `keyring://akv/<account>`. The `.bak` backup retains the original plaintext file; delete it or move it outside the repository after confirming the migration, especially before committing. Private key files are excluded from keyring migration. The same inspector offers `.gitignore` updates and `~/.claude/settings.json` `permissions.deny` rules.
+Select a finding in **Scanner** to open the right inspector, then choose **Move to OS keyring**. `akv` previews the masked diff, stores the value in the OS keyring under service `akv`, verifies it can read the value back, and atomically replaces the plaintext assignment with `keyring://akv/<account>` without writing a `.bak` backup. Private key files are excluded from keyring migration. The same inspector offers `.gitignore` updates and `~/.claude/settings.json` `permissions.deny` rules, which still write a `.bak` backup before modifying the file.
+
+Older versions wrote a `.bak` backup next to migrated files. `akv` does not delete existing `.bak` files; delete any `.bak` files left behind by older versions after confirming the migration, especially before committing, because they retain the original plaintext.
 
 From a terminal, store an entry directly (reads from a hidden prompt or piped stdin):
 

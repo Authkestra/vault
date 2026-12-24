@@ -65,7 +65,8 @@ pub enum ScanError {
 ///
 /// Returns `None` for files the scanner should not inspect.
 pub fn classify_file(path: &Path) -> Option<FileKind> {
-    let file_name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let raw_name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let file_name = raw_name.strip_suffix(".bak").unwrap_or(&raw_name);
 
     if file_name.starts_with(".env") {
         let is_example = ["example", "sample", "template"]
@@ -95,11 +96,11 @@ pub fn classify_file(path: &Path) -> Option<FileKind> {
         return Some(FileKind::Generic);
     }
 
-    let extension = path.extension()?.to_string_lossy().to_ascii_lowercase();
-    if matches!(
-        extension.as_str(),
-        "json" | "toml" | "yaml" | "yml" | "pem" | "key"
-    ) {
+    let extension = Path::new(file_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    if matches!(extension, "json" | "toml" | "yaml" | "yml" | "pem" | "key") {
         return Some(FileKind::Generic);
     }
 
@@ -348,6 +349,42 @@ mod tests {
             Some(FileKind::Generic)
         );
         assert_eq!(classify_file(Path::new("/repo/README.md")), None);
+    }
+
+    #[test]
+    fn classifies_bak_files_like_their_original_names() {
+        assert_eq!(
+            classify_file(Path::new("/repo/.env.bak")),
+            Some(FileKind::Env)
+        );
+        assert_eq!(
+            classify_file(Path::new("/repo/.env.example.bak")),
+            Some(FileKind::EnvExample)
+        );
+        assert_eq!(
+            classify_file(Path::new("/repo/.mcp.json.bak")),
+            Some(FileKind::AgentConfig)
+        );
+        assert_eq!(
+            classify_file(Path::new("/home/user/.claude/settings.json.bak")),
+            Some(FileKind::AgentConfig)
+        );
+        assert_eq!(
+            classify_file(Path::new("/home/user/.aws/credentials.bak")),
+            Some(FileKind::Generic)
+        );
+        assert_eq!(
+            classify_file(Path::new("/home/user/.ssh/id_rsa.bak")),
+            Some(FileKind::Generic)
+        );
+        assert_eq!(
+            classify_file(Path::new("/repo/config.yaml.bak")),
+            Some(FileKind::Generic)
+        );
+        assert_eq!(
+            classify_file(Path::new("/home/user/.ssh/id_ed25519.pub.bak")),
+            None
+        );
     }
 
     #[test]
