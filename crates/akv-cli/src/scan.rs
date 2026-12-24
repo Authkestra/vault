@@ -441,8 +441,11 @@ mod tests {
         let code = run_scan_in(repo.path(), Vec::new(), None, true, &mut out).unwrap();
         let output = String::from_utf8(out).unwrap();
         assert_eq!(code, 0);
+        let expected_location = Path::new("nested dir")
+            .join("deeper")
+            .join(".env with spaces");
         assert!(
-            output.contains("nested dir/deeper/.env with spaces:1"),
+            output.contains(&format!("{}:1", expected_location.to_string_lossy())),
             "output: {output}"
         );
         assert!(
