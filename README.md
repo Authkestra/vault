@@ -137,7 +137,7 @@ akv run --env-file .env.local -- python app.py
 
 ### 5. Expose scanning to MCP clients with `akv mcp`
 
-`akv mcp` runs a stdio Model Context Protocol server exposing one `scan` tool. The optional `path` argument defaults to `.`; paths are canonicalized and must stay inside the server's working directory. Results include only the relative file path, line, key name, rule ID, and severity — never raw secrets, masked previews, or fingerprints.
+`akv mcp` runs a stdio Model Context Protocol server exposing one `scan` tool. The optional `path` argument defaults to `.`; paths are canonicalized and must stay inside the server's working directory, and scan and Git ignore reads are confined to that directory. Results include only the relative file path, line, key name, rule ID, and severity — never raw secrets, masked previews, or fingerprints; detected credential patterns in file paths or key names are redacted.
 
 Add it to an MCP client configuration, for example:
 

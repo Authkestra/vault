@@ -4,10 +4,12 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
+use authkestra_vault_core::rules::redact_secrets;
 use authkestra_vault_core::{ScanConfig, Severity};
 use serde_json::{Value, json};
 
-const PROTOCOL_VERSION_FALLBACK: &str = "2024-11-05";
+const PROTOCOL_VERSION_FALLBACK: &str = "2025-03-26";
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-03-26", "2024-11-05"];
 
 pub fn serve_stdio() -> Result<(), Box<dyn std::error::Error>> {
     let working_dir = std::env::current_dir()?;
@@ -46,6 +48,24 @@ fn handle_line(working_dir: &Path, line: &[u8]) -> Option<Value> {
         Ok(value) => value,
         Err(_) => return Some(error_response(Value::Null, -32700, "Parse error")),
     };
+    if let Some(batch) = message.as_array() {
+        if batch.is_empty() {
+            return Some(error_response(Value::Null, -32600, "Invalid Request"));
+        }
+        let responses: Vec<Value> = batch
+            .iter()
+            .filter_map(|item| handle_message(working_dir, item))
+            .collect();
+        return if responses.is_empty() {
+            None
+        } else {
+            Some(Value::Array(responses))
+        };
+    }
+    handle_message(working_dir, &message)
+}
+
+fn handle_message(working_dir: &Path, message: &Value) -> Option<Value> {
     let Some(object) = message.as_object() else {
         return Some(error_response(Value::Null, -32600, "Invalid Request"));
     };
@@ -66,10 +86,10 @@ fn handle_line(working_dir: &Path, line: &[u8]) -> Option<Value> {
         "initialize" => Some(success_response(id, initialize_result(&params))),
         "ping" => Some(success_response(id, json!({}))),
         "tools/list" => Some(success_response(id, tools_list_result())),
-        "tools/call" => Some(success_response(
-            id,
-            handle_tools_call(working_dir, &params),
-        )),
+        "tools/call" => Some(match handle_tools_call(working_dir, &params) {
+            Ok(result) => success_response(id, result),
+            Err(message) => error_response(id, -32602, &redact_secrets(&message)),
+        }),
         _ => Some(error_response(id, -32601, "Method not found")),
     }
 }
@@ -90,7 +110,7 @@ fn initialize_result(params: &Value) -> Value {
     let protocol_version = params
         .get("protocolVersion")
         .and_then(Value::as_str)
-        .filter(|version| !version.is_empty())
+        .filter(|version| SUPPORTED_PROTOCOL_VERSIONS.contains(version))
         .unwrap_or(PROTOCOL_VERSION_FALLBACK);
     json!({
         "protocolVersion": protocol_version,
@@ -119,12 +139,13 @@ fn tools_list_result() -> Value {
     })
 }
 
-fn handle_tools_call(working_dir: &Path, params: &Value) -> Value {
-    let Some(name) = params.get("name").and_then(Value::as_str) else {
-        return tool_error("missing tool name");
-    };
+fn handle_tools_call(working_dir: &Path, params: &Value) -> Result<Value, String> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing tool name".to_owned())?;
     if name != "scan" {
-        return tool_error(&format!("unknown tool: {name}"));
+        return Err(format!("unknown tool: {name}"));
     }
 
     let arguments = params.get("arguments").unwrap_or(&Value::Null);
@@ -133,9 +154,9 @@ fn handle_tools_call(working_dir: &Path, params: &Value) -> Value {
         Value::Object(map) => match map.get("path") {
             None | Some(Value::Null) => ".",
             Some(Value::String(path)) => path.as_str(),
-            Some(_) => return tool_error("scan argument 'path' must be a string"),
+            Some(_) => return Err("scan argument 'path' must be a string".to_owned()),
         },
-        _ => return tool_error("scan arguments must be an object"),
+        _ => return Err("scan arguments must be an object".to_owned()),
     };
 
     match scan_directory(working_dir, requested_path) {
@@ -143,12 +164,12 @@ fn handle_tools_call(working_dir: &Path, params: &Value) -> Value {
             let values: Vec<Value> = findings.iter().map(ScanFinding::to_json).collect();
             let text =
                 serde_json::to_string(&Value::Array(values)).unwrap_or_else(|_| "[]".to_owned());
-            json!({
+            Ok(json!({
                 "content": [{"type": "text", "text": text}],
                 "isError": false
-            })
+            }))
         }
-        Err(message) => tool_error(&message),
+        Err(message) => Ok(tool_error(&redact_secrets(&message))),
     }
 }
 
@@ -182,33 +203,37 @@ impl ScanFinding {
 fn scan_directory(working_dir: &Path, requested_path: &str) -> Result<Vec<ScanFinding>, String> {
     let canonical_working_dir = fs::canonicalize(working_dir)
         .map_err(|error| format!("cannot resolve working directory: {error}"))?;
-    let canonical_requested = fs::canonicalize(working_dir.join(requested_path))
-        .map_err(|_| format!("path does not exist or cannot be resolved: {requested_path}"))?;
+    let path_unavailable =
+        || format!("path is not available within the working directory: {requested_path}");
+    let canonical_requested =
+        fs::canonicalize(working_dir.join(requested_path)).map_err(|_| path_unavailable())?;
     if !canonical_requested.starts_with(&canonical_working_dir) {
-        return Err(format!(
-            "path is outside the working directory: {requested_path}"
-        ));
+        return Err(path_unavailable());
     }
+    let root = canonical_requested.to_str().ok_or_else(path_unavailable)?;
 
     let config = ScanConfig {
-        roots: vec![canonical_requested.to_string_lossy().into_owned()],
+        roots: vec![root.to_owned()],
         ..ScanConfig::default()
     };
     let mut findings = Vec::new();
-    authkestra_vault_core::scanner::scan_directories(&config, |finding| {
-        let relative_path = match Path::new(&finding.file_path).strip_prefix(&canonical_working_dir)
-        {
-            Ok(path) => path.to_string_lossy().into_owned(),
-            Err(_) => finding.file_path.clone(),
-        };
-        findings.push(ScanFinding {
-            file_path: relative_path,
-            line: finding.line_number,
-            key_name: finding.key_name,
-            rule_id: finding.rule_id,
-            severity: severity_label(finding.severity),
-        });
-    })
+    authkestra_vault_core::scanner::scan_directories_confined(
+        &config,
+        &canonical_working_dir,
+        |finding| {
+            let relative_path = Path::new(&finding.file_path)
+                .strip_prefix(&canonical_working_dir)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| finding.file_path.clone());
+            findings.push(ScanFinding {
+                file_path: redact_secrets(&relative_path),
+                line: finding.line_number,
+                key_name: finding.key_name.as_deref().map(redact_secrets),
+                rule_id: finding.rule_id,
+                severity: severity_label(finding.severity),
+            });
+        },
+    )
     .map_err(|error| error.to_string())?;
 
     Ok(findings)
@@ -327,19 +352,23 @@ mod tests {
     }
 
     #[test]
-    fn initialize_defaults_protocol_version_when_client_omits_it() {
+    fn initialize_negotiates_only_supported_protocol_versions() {
         let dir = tempfile::tempdir().unwrap();
         let responses = run_session(
             dir.path(),
             &[
                 json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}).to_string(),
                 request(2, "initialize", json!({})),
+                request(3, "initialize", json!({"protocolVersion": "1999-01-01"})),
+                request(4, "initialize", json!({"protocolVersion": "2024-11-05"})),
             ],
         );
 
-        assert_eq!(responses.len(), 2);
-        assert_eq!(responses[0]["result"]["protocolVersion"], "2024-11-05");
-        assert_eq!(responses[1]["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(responses.len(), 4);
+        assert_eq!(responses[0]["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(responses[1]["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(responses[2]["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(responses[3]["result"]["protocolVersion"], "2024-11-05");
     }
 
     #[test]
@@ -436,7 +465,10 @@ mod tests {
         let result = &responses[0]["result"];
         assert_eq!(result["isError"], true);
         let message = result["content"][0]["text"].as_str().unwrap();
-        assert!(message.contains("outside"), "message: {message}");
+        assert_eq!(
+            message,
+            "path is not available within the working directory: ../outside"
+        );
         assert!(!message.contains(RAW_SECRET));
         assert_eq!(responses[1]["result"], json!({}));
     }
@@ -458,7 +490,10 @@ mod tests {
         let result = &responses[0]["result"];
         assert_eq!(result["isError"], true);
         let message = result["content"][0]["text"].as_str().unwrap();
-        assert!(message.contains("outside"), "message: {message}");
+        assert_eq!(
+            message,
+            "path is not available within the working directory: escape"
+        );
         assert!(!message.contains(RAW_SECRET));
     }
 
@@ -477,26 +512,238 @@ mod tests {
         let result = &responses[0]["result"];
         assert_eq!(result["isError"], true);
         let message = result["content"][0]["text"].as_str().unwrap();
-        assert!(message.contains("does not exist"), "message: {message}");
+        assert_eq!(
+            message,
+            "path is not available within the working directory: missing"
+        );
         assert_eq!(responses[1]["result"], json!({}));
     }
 
     #[test]
-    fn rejects_unknown_tool_and_invalid_arguments_as_tool_errors() {
+    fn rejects_unknown_tool_and_invalid_arguments_as_jsonrpc_errors() {
         let dir = tempfile::tempdir().unwrap();
         let responses = run_session(
             dir.path(),
             &[
                 request(1, "tools/call", json!({"name": "write", "arguments": {}})),
                 scan_call(2, json!({"path": 123})),
-                request(3, "ping", json!({})),
+                request(3, "tools/call", json!({})),
+                scan_call(4, json!("not-an-object")),
+                request(5, "ping", json!({})),
             ],
         );
 
-        assert_eq!(responses.len(), 3);
-        assert_eq!(responses[0]["result"]["isError"], true);
-        assert_eq!(responses[1]["result"]["isError"], true);
-        assert_eq!(responses[2]["result"], json!({}));
+        assert_eq!(responses.len(), 5);
+        for (index, response) in responses[..4].iter().enumerate() {
+            assert_eq!(response["jsonrpc"], "2.0");
+            assert_eq!(response["id"], (index + 1) as u64);
+            assert_eq!(response["error"]["code"], -32602, "response: {response}");
+            assert!(response.get("result").is_none());
+        }
+        assert!(
+            responses[2]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing tool name")
+        );
+        assert_eq!(responses[4]["result"], json!({}));
+    }
+
+    #[test]
+    fn handles_batch_requests_and_excludes_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let batch = format!(
+            "[{}, {}, {}]",
+            request(2, "tools/list", json!({})),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            request(3, "ping", json!({}))
+        );
+        let responses = run_session(dir.path(), &[batch]);
+
+        assert_eq!(responses.len(), 1);
+        let items = responses[0].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], 2);
+        assert_eq!(items[0]["result"]["tools"][0]["name"], "scan");
+        assert_eq!(items[1]["id"], 3);
+        assert_eq!(items[1]["result"], json!({}));
+    }
+
+    #[test]
+    fn rejects_empty_batch_and_ignores_notification_only_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let responses = run_session(
+            dir.path(),
+            &[
+                "[]".to_owned(),
+                format!("[{}]", json!({"jsonrpc": "2.0", "method": "ping"})),
+                request(1, "ping", json!({})),
+            ],
+        );
+
+        assert_eq!(responses.len(), 2);
+        assert!(responses[0]["id"].is_null());
+        assert_eq!(responses[0]["error"]["code"], -32600);
+        assert_eq!(responses[1]["id"], 1);
+        assert_eq!(responses[1]["result"], json!({}));
+    }
+
+    #[test]
+    fn scan_tool_redacts_credentials_from_key_name_and_file_path() {
+        const AWS_KEY: &str = "AKIAABCDEFGHIJKLMNOP"; // gitleaks:allow
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "config.json",
+            &format!("{{\"{AWS_KEY}\":\"{RAW_SECRET}\"}}\n"),
+        );
+
+        let responses = run_session(dir.path(), &[scan_call(1, json!({}))]);
+        let result = &responses[0]["result"];
+        assert_eq!(result["isError"], false);
+        let findings: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let findings = findings.as_array().unwrap();
+        assert_eq!(findings.len(), 2);
+        let openai = findings
+            .iter()
+            .find(|finding| finding["rule_id"] == "openai-key")
+            .unwrap();
+        assert_eq!(openai["key_name"], "[REDACTED]");
+        let entire = serde_json::to_string(&responses).unwrap();
+        assert!(!entire.contains(AWS_KEY), "AWS credential leaked: {entire}");
+        assert!(!entire.contains(RAW_SECRET), "raw secret leaked: {entire}");
+
+        let file_dir = tempfile::tempdir().unwrap();
+        let file_name = format!(".env.{RAW_SECRET}");
+        write_file(
+            file_dir.path(),
+            &file_name,
+            &format!("CUSTOM_API_KEY={GENERIC_SECRET}\n"),
+        );
+        let responses = run_session(file_dir.path(), &[scan_call(1, json!({}))]);
+        let result = &responses[0]["result"];
+        assert_eq!(result["isError"], false);
+        let findings: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(findings[0]["file_path"], ".env.[REDACTED]");
+        let entire = serde_json::to_string(&responses).unwrap();
+        assert!(!entire.contains(RAW_SECRET), "raw secret leaked: {entire}");
+        assert!(
+            !entire.contains(GENERIC_SECRET),
+            "generic secret leaked: {entire}"
+        );
+    }
+
+    #[test]
+    fn redacts_credentials_from_tool_and_protocol_error_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_path = format!("missing-{RAW_SECRET}");
+        let responses = run_session(
+            dir.path(),
+            &[
+                scan_call(1, json!({"path": missing_path})),
+                request(2, "tools/call", json!({"name": RAW_SECRET})),
+            ],
+        );
+
+        let result = &responses[0]["result"];
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            "path is not available within the working directory: missing-[REDACTED]"
+        );
+        assert_eq!(responses[1]["error"]["code"], -32602);
+        assert_eq!(responses[1]["error"]["message"], "unknown tool: [REDACTED]");
+        let entire = serde_json::to_string(&responses).unwrap();
+        assert!(!entire.contains(RAW_SECRET), "raw secret leaked: {entire}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confines_git_ignore_reads_to_the_working_directory() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let working = root.path().join("work");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(working.join(".git").join("info")).unwrap();
+        write_file(&working, ".env", &format!("OPENAI_API_KEY={RAW_SECRET}\n"));
+
+        let outside_ignore = outside.join("ignore");
+        write_file(&outside, "ignore", ".env\n");
+        symlink(&outside_ignore, working.join(".gitignore")).unwrap();
+
+        let responses = run_session(&working, &[scan_call(1, json!({}))]);
+        let result = &responses[0]["result"];
+        assert_eq!(result["isError"], false);
+        let findings: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(findings.as_array().unwrap().len(), 1);
+        assert_eq!(findings[0]["severity"], "high");
+
+        fs::remove_file(working.join(".gitignore")).unwrap();
+        symlink(
+            &outside_ignore,
+            working.join(".git").join("info").join("exclude"),
+        )
+        .unwrap();
+
+        let responses = run_session(&working, &[scan_call(1, json!({}))]);
+        let result = &responses[0]["result"];
+        assert_eq!(result["isError"], false);
+        let findings: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(findings.as_array().unwrap().len(), 1);
+        assert_eq!(findings[0]["severity"], "high");
+        let entire = serde_json::to_string(&responses).unwrap();
+        assert!(!entire.contains(RAW_SECRET), "raw secret leaked: {entire}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_non_utf8_canonical_path_instead_of_lossy_rewrite() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let working = root.path().join("work");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&working).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        write_file(&outside, ".env", &format!("OPENAI_API_KEY={RAW_SECRET}\n"));
+        symlink(&outside, working.join("real-\u{fffd}")).unwrap();
+        let real = working.join(OsString::from_vec(b"real-\xff".to_vec()));
+        fs::create_dir(&real).unwrap();
+        symlink(&real, working.join("entry")).unwrap();
+
+        let responses = run_session(&working, &[scan_call(1, json!({"path": "entry"}))]);
+        let result = &responses[0]["result"];
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            "path is not available within the working directory: entry"
+        );
+        let entire = serde_json::to_string(&responses).unwrap();
+        assert!(!entire.contains(RAW_SECRET), "raw secret leaked: {entire}");
+
+        let non_utf8_working = root.path().join(OsString::from_vec(b"work-\xff".to_vec()));
+        fs::create_dir(&non_utf8_working).unwrap();
+        write_file(
+            &non_utf8_working,
+            ".env",
+            &format!("OPENAI_API_KEY={RAW_SECRET}\n"),
+        );
+        let responses = run_session(&non_utf8_working, &[scan_call(1, json!({}))]);
+        let result = &responses[0]["result"];
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            "path is not available within the working directory: ."
+        );
+        let entire = serde_json::to_string(&responses).unwrap();
+        assert!(!entire.contains(RAW_SECRET), "raw secret leaked: {entire}");
     }
 
     #[test]

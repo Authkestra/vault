@@ -46,6 +46,10 @@ pub enum ScanError {
     NoRoots,
     #[error("scan root does not exist or is not a directory: {0}")]
     InvalidRoot(PathBuf),
+    #[error("scan confinement root does not exist or is not a directory: {0}")]
+    InvalidConfinementRoot(PathBuf),
+    #[error("scan root is outside the confinement boundary: {0}")]
+    RootOutsideConfinement(PathBuf),
     #[error("cannot walk scan root: {0}")]
     Walk(#[from] ignore::Error),
     #[error("cannot read file {path}: {source}")]
@@ -112,7 +116,38 @@ pub fn classify_file(path: &Path) -> Option<FileKind> {
 /// Returns the total number of findings. Individual unreadable, oversized and
 /// binary files are skipped instead of aborting the scan; configuration
 /// problems (no roots, missing roots) are reported as [`ScanError`].
-pub fn scan_directories<F>(config: &ScanConfig, mut on_finding: F) -> Result<usize, ScanError>
+pub fn scan_directories<F>(config: &ScanConfig, on_finding: F) -> Result<usize, ScanError>
+where
+    F: FnMut(Finding),
+{
+    scan_directories_impl(config, None, on_finding)
+}
+
+/// Scan every configured root while restricting filesystem reads (including
+/// Git ignore files) to `confinement_root`.
+pub fn scan_directories_confined<F>(
+    config: &ScanConfig,
+    confinement_root: &Path,
+    on_finding: F,
+) -> Result<usize, ScanError>
+where
+    F: FnMut(Finding),
+{
+    let canonical_boundary = fs::canonicalize(confinement_root)
+        .map_err(|_| ScanError::InvalidConfinementRoot(confinement_root.to_path_buf()))?;
+    if !canonical_boundary.is_dir() {
+        return Err(ScanError::InvalidConfinementRoot(
+            confinement_root.to_path_buf(),
+        ));
+    }
+    scan_directories_impl(config, Some(&canonical_boundary), on_finding)
+}
+
+fn scan_directories_impl<F>(
+    config: &ScanConfig,
+    confinement_root: Option<&Path>,
+    mut on_finding: F,
+) -> Result<usize, ScanError>
 where
     F: FnMut(Finding),
 {
@@ -131,6 +166,21 @@ where
     let mut seen_files = HashSet::new();
 
     for root in &roots {
+        let canonical_root =
+            fs::canonicalize(root).map_err(|_| ScanError::InvalidRoot(root.clone()))?;
+        let boundary = match confinement_root {
+            Some(boundary) => {
+                if !canonical_root.starts_with(boundary) {
+                    return Err(ScanError::RootOutsideConfinement(root.clone()));
+                }
+                boundary.to_path_buf()
+            }
+            None => crate::git::find_git_root(&canonical_root)
+                .and_then(|repo_root| fs::canonicalize(repo_root).ok())
+                .filter(|repo_root| canonical_root.starts_with(repo_root))
+                .unwrap_or_else(|| canonical_root.clone()),
+        };
+
         let walker = WalkBuilder::new(root)
             .hidden(false)
             .git_ignore(false)
@@ -161,18 +211,24 @@ where
             let Some(file_kind) = classify_file(path) else {
                 continue;
             };
+            let Ok(canonical_path) = fs::canonicalize(path) else {
+                continue;
+            };
+            if !canonical_path.starts_with(&boundary) {
+                continue;
+            }
             if !seen_files.insert(path.to_path_buf()) {
                 continue;
             }
 
-            let Ok(metadata) = fs::metadata(path) else {
+            let Ok(metadata) = fs::metadata(&canonical_path) else {
                 continue;
             };
-            if metadata.len() > config.max_file_size_bytes {
+            if !metadata.is_file() || metadata.len() > config.max_file_size_bytes {
                 continue;
             }
 
-            let Ok(file) = fs::File::open(path) else {
+            let Ok(file) = fs::File::open(&canonical_path) else {
                 continue;
             };
             let mut reader = BufReader::new(file);
@@ -211,10 +267,12 @@ where
                         rule_match.fingerprint,
                         match_index
                     ));
-                    let is_git_ignored =
-                        *git_ignored.get_or_insert_with(|| crate::git::check_git_ignored(path));
-                    let is_git_tracked =
-                        *git_tracked.get_or_insert_with(|| crate::git::check_git_tracked(path));
+                    let is_git_ignored = *git_ignored.get_or_insert_with(|| {
+                        crate::git::check_git_ignored(&canonical_path, &boundary)
+                    });
+                    let is_git_tracked = *git_tracked.get_or_insert_with(|| {
+                        crate::git::check_git_tracked(&canonical_path, &boundary)
+                    });
 
                     // An unignored `.env` file is materially worse than the
                     // same secret in a scratch file: it is one `git add` away

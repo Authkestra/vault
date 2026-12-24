@@ -290,6 +290,10 @@ fn is_valid_rule_match(rule_id: &str, line: &str, match_start: usize, raw: &str)
         return false;
     }
 
+    is_valid_openai_key(raw)
+}
+
+fn is_valid_openai_key(raw: &str) -> bool {
     let body = raw
         .strip_prefix("sk-proj-")
         .or_else(|| raw.strip_prefix("sk-svcacct-"))
@@ -325,6 +329,52 @@ fn extract_key_name(line: &str, match_start: usize) -> Option<String> {
     }
 
     Some(candidate.to_owned())
+}
+
+/// Metadata redaction marker used instead of detected credential text.
+const REDACTED: &str = "[REDACTED]";
+
+/// Replace detected credential values embedded in metadata strings.
+///
+/// File paths and extracted key names are display metadata, but an untrusted
+/// workspace can place a credential pattern in a filename or JSON key. Every
+/// rule match (excluding placeholders) is replaced with `[REDACTED]`.
+pub fn redact_secrets(input: &str) -> String {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for rule in compiled_rules() {
+        for found in rule.regex.find_iter(input) {
+            let raw = found.as_str();
+            if is_placeholder(raw) || (rule.rule_id == "openai-key" && !is_valid_openai_key(raw)) {
+                continue;
+            }
+            spans.push((found.start(), found.end()));
+        }
+    }
+    if spans.is_empty() {
+        return input.to_owned();
+    }
+
+    spans.sort_unstable_by_key(|&(start, _)| start);
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in spans {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+
+    let mut output = String::with_capacity(input.len());
+    let mut cursor = 0;
+    for (start, end) in merged {
+        output.push_str(&input[cursor..start]);
+        output.push_str(REDACTED);
+        cursor = end;
+    }
+    output.push_str(&input[cursor..]);
+    output
 }
 
 /// Mask a secret for display, never returning the raw input.
@@ -644,6 +694,38 @@ mod tests {
             );
         }
         assert_eq!(mask_secret("AKIAABCDEFGHIJKLMNOP"), "AKIA...MNOP"); // gitleaks:allow
+    }
+
+    #[test]
+    fn redact_secrets_removes_credentials_from_metadata_strings() {
+        let aws = "AKIAABCDEFGHIJKLMNOP"; // gitleaks:allow
+        let openai = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx"; // gitleaks:allow
+        let github = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"; // gitleaks:allow
+
+        assert_eq!(redact_secrets(aws), "[REDACTED]");
+        assert_eq!(redact_secrets(&format!(".env.{openai}")), ".env.[REDACTED]");
+        assert_eq!(
+            redact_secrets(&format!("nested/{aws}.json")),
+            "nested/[REDACTED].json"
+        );
+        assert_eq!(
+            redact_secrets(&format!("prefix.{openai}.suffix")),
+            "prefix.[REDACTED].suffix"
+        );
+        assert_eq!(
+            redact_secrets(&format!("{github}:{aws}")),
+            "[REDACTED]:[REDACTED]"
+        );
+        assert_eq!(redact_secrets("OPENAI_API_KEY"), "OPENAI_API_KEY");
+        assert_eq!(redact_secrets(".env.local"), ".env.local");
+        assert_eq!(
+            redact_secrets("sk-proj-exampleexampleexampleexample"),
+            "sk-proj-exampleexampleexampleexample"
+        );
+        assert_eq!(
+            redact_secrets("task-async-maintenance-package-name"),
+            "task-async-maintenance-package-name"
+        );
     }
 
     #[test]
