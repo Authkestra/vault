@@ -1,0 +1,27 @@
+{
+    "version": "0.2.0",
+    "description": "Local-first secret scanner, OS keyring manager, and in-memory env runner",
+    "homepage": "https://github.com/Authkestra/vault",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Authkestra/vault/releases/download/v0.2.0/akv-v0.2.0-x86_64-pc-windows-msvc.zip",
+            "hash": "69bb80f1cbe6cb6d65a7c870df7ccd449fcabd6a4e7ddf9464345f8b2b4400ed"
+        }
+    },
+    "bin": "akv.exe",
+    "checkver": {
+        "github": "https://github.com/Authkestra/vault"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Authkestra/vault/releases/download/v$version/akv-v$version-x86_64-pc-windows-msvc.zip",
+                "hash": {
+                    "url": "https://github.com/Authkestra/vault/releases/download/v$version/SHA256SUMS.txt",
+                    "regex": "$sha256\\s+akv-v$version-x86_64-pc-windows-msvc.zip"
+                }
+            }
+        }
+    }
+}

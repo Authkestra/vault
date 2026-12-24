@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 
-const LLMS_TXT = `# akv (Authkestra Vault) v0.1.0
+const LLMS_TXT = `# akv (Authkestra Vault) v0.2.0
 
 > Local-first secret scanner, OS keyring vault manager, and in-memory env runner.
 

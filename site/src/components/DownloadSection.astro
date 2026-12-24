@@ -12,10 +12,10 @@ const platforms = [
       { name: 'Debian / Ubuntu (.deb)', match: '.deb', meta: 'Desktop app + /usr/bin/akv + libsecret deps' },
       { name: 'Fedora / RHEL (.rpm)', match: '.rpm', meta: 'Desktop app + /usr/bin/akv' },
       { name: 'AppImage (.AppImage)', match: '.AppImage', meta: 'Portable desktop binary' },
-      { name: 'CLI only (.tar.gz)', match: 'x86_64-unknown-linux-gnu.tar.gz', meta: 'akv-v0.1.0-x86_64-unknown-linux-gnu.tar.gz', showAssetName: true },
+      { name: 'CLI only (.tar.gz)', match: 'x86_64-unknown-linux-gnu.tar.gz', meta: 'akv-v0.2.0-x86_64-unknown-linux-gnu.tar.gz', showAssetName: true },
     ],
     verifyLabel: 'Verify and install on Debian / Ubuntu',
-    verifyCmd: `grep -E "  akv_0\\.1\\.0_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./akv_0.1.0_amd64.deb`,
+    verifyCmd: `grep -E "  akv_0\\.2\\.0_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./akv_0.2.0_amd64.deb`,
   },
   {
     id: 'macos',
@@ -24,11 +24,11 @@ const platforms = [
     artifacts: [
       { name: 'Apple Silicon (.dmg)', match: 'aarch64.dmg', meta: 'macOS arm64 desktop bundle' },
       { name: 'Intel (.dmg)', match: 'x64.dmg', meta: 'macOS x86_64 desktop bundle' },
-      { name: 'CLI arm64 (.tar.gz)', match: 'aarch64-apple-darwin.tar.gz', meta: 'akv-v0.1.0-aarch64-apple-darwin.tar.gz', showAssetName: true },
-      { name: 'CLI x86_64 (.tar.gz)', match: 'x86_64-apple-darwin.tar.gz', meta: 'akv-v0.1.0-x86_64-apple-darwin.tar.gz', showAssetName: true },
+      { name: 'CLI arm64 (.tar.gz)', match: 'aarch64-apple-darwin.tar.gz', meta: 'akv-v0.2.0-aarch64-apple-darwin.tar.gz', showAssetName: true },
+      { name: 'CLI x86_64 (.tar.gz)', match: 'x86_64-apple-darwin.tar.gz', meta: 'akv-v0.2.0-x86_64-apple-darwin.tar.gz', showAssetName: true },
     ],
     verifyLabel: 'Verify on macOS',
-    verifyCmd: `grep -E "  akv-v0\\.1\\.0-aarch64-apple-darwin\\.tar\\.gz$" SHA256SUMS.txt | shasum -a 256 -c -`,
+    verifyCmd: `grep -E "  akv-v0\\.2\\.0-aarch64-apple-darwin\\.tar\\.gz$" SHA256SUMS.txt | shasum -a 256 -c -`,
   },
   {
     id: 'windows',
@@ -37,10 +37,26 @@ const platforms = [
     artifacts: [
       { name: 'MSI installer (.msi)', match: '.msi', meta: 'Windows x86_64 desktop installer' },
       { name: 'EXE setup (.exe)', match: '.exe', meta: 'Windows x86_64 setup executable' },
-      { name: 'CLI x86_64 (.zip)', match: 'x86_64-pc-windows-msvc.zip', meta: 'akv-v0.1.0-x86_64-pc-windows-msvc.zip', showAssetName: true },
+      { name: 'CLI x86_64 (.zip)', match: 'x86_64-pc-windows-msvc.zip', meta: 'akv-v0.2.0-x86_64-pc-windows-msvc.zip', showAssetName: true },
     ],
     verifyLabel: 'Verify on PowerShell',
-    verifyCmd: `Get-FileHash .\\akv-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
+    verifyCmd: `Get-FileHash .\\akv-v0.2.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
+  },
+  {
+    id: 'cli',
+    label: 'Package managers',
+    summary: 'Install only the akv CLI with Homebrew (macOS, Linux x86_64), Scoop (Windows), or cargo-binstall (prebuilt binaries, all platforms). akv-cli is not published to crates.io.',
+    artifacts: [],
+    verifyLabel: 'Install the CLI',
+    verifyCmd: `# Homebrew
+brew install authkestra/tap/akv
+
+# Scoop
+scoop bucket add authkestra https://github.com/Authkestra/scoop-bucket
+scoop install akv
+
+# cargo-binstall
+cargo binstall --git https://github.com/Authkestra/vault akv-cli`,
   },
   {
     id: 'source',
@@ -57,7 +73,7 @@ cd apps/desktop && npm ci && npm run tauri dev`,
 <section id="download" class="download-section" aria-labelledby="download-heading">
   <div class="container">
     <div class="section-head">
-      <h2 id="download-heading">Download akv v0.1.0</h2>
+      <h2 id="download-heading">Download akv v0.2.0</h2>
       <p>
         Grab the installer for your OS from <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">GitHub Releases</a> and verify its checksum against <code>SHA256SUMS.txt</code> before installing.
       </p>

@@ -26,12 +26,12 @@ const chapters = [
           rel="noopener noreferrer"
         >
           <Icon name="download" size={16} />
-          <span id="hero-download-label">Download v0.1.0</span>
+          <span id="hero-download-label">Download v0.2.0</span>
         </a>
         <a class="btn-secondary" href="#download">All platforms &amp; SHA256SUMS</a>
       </div>
 
-      <p id="hero-meta-line" class="meta-line tabular">v0.1.0 · Linux, macOS, Windows · Local-only · Zero telemetry</p>
+      <p id="hero-meta-line" class="meta-line tabular">v0.2.0 · Linux, macOS, Windows · Local-only · Zero telemetry</p>
     </div>
 
     <div class="demo-frame" data-active-chapter="scan">
@@ -147,7 +147,7 @@ const chapters = [
         matcher: (n) => n.endsWith('.deb'),
       };
     }
-    return { label: 'Download v0.1.0', matcher: null };
+    return { label: 'Download v0.2.0', matcher: null };
   }
 
   resolvePlatformTarget().then(({ label: targetLabel, matcher: assetMatcher }) => {
@@ -166,8 +166,8 @@ const chapters = [
         if (tag && heroMetaLine) {
           heroMetaLine.textContent = `${tag} · Linux, macOS, Windows · Local-only · Zero telemetry`;
         }
-        if (dlLabel && tag && targetLabel.includes('v0.1.0')) {
-          dlLabel.textContent = targetLabel.replace('v0.1.0', tag);
+        if (dlLabel && tag && targetLabel.includes('v0.2.0')) {
+          dlLabel.textContent = targetLabel.replace('v0.2.0', tag);
         }
         if (!dlBtn) return;
         if (assetMatcher && Array.isArray(release.assets)) {

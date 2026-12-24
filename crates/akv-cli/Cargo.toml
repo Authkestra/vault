@@ -12,6 +12,14 @@ homepage.workspace = true
 name = "akv"
 path = "src/main.rs"
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ bin }-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.'cfg(target_os = "windows")']
+pkg-fmt = "zip"
+
 [dependencies]
 authkestra-vault-core = { version = "0.2.0", path = "../authkestra-vault-core" }
 clap = { version = "4", features = ["derive"] }
