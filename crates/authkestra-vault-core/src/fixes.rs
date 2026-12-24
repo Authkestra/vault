@@ -187,7 +187,7 @@ fn apply_move_to_keyring(
             path: path.to_path_buf(),
             line_number,
         })?;
-    let (line_body, line_ending) = split_line_ending(target_line);
+    let (line_body, _) = split_line_ending(target_line);
     if crate::rules::is_private_key_header_match(line_body, fingerprint) {
         return Err(FixError::Unsupported(
             "migrating private key files to the OS keyring is not supported; protect the file with .gitignore or Claude deny rules instead"
@@ -216,6 +216,20 @@ fn apply_move_to_keyring(
     }
 
     let service = resolve_keyring_service(service);
+    let placeholder = format!("keyring://{service}/{account}");
+    // Checked before the keyring is touched, so an unsupported entry changes nothing.
+    let mut probe = contents.clone();
+    let line_start: usize = contents
+        .split_inclusive('\n')
+        .take(line_index)
+        .map(str::len)
+        .sum();
+    probe.replace_range(
+        line_start + candidate.start..line_start + candidate.end,
+        &placeholder,
+    );
+    let rewired = rewire_mcp_servers(path, &probe, &placeholder)?;
+
     if let Some(existing) = crate::keyring_store::get_secret(service, account)?
         && fingerprint_secret(&existing) != fingerprint
     {
@@ -227,22 +241,7 @@ fn apply_move_to_keyring(
 
     crate::keyring_store::set_secret(service, account, &candidate.value)?;
 
-    let placeholder = format!("keyring://{service}/{account}");
-    let mut replaced_line = String::with_capacity(
-        line_body.len() - (candidate.end - candidate.start) + placeholder.len(),
-    );
-    replaced_line.push_str(&line_body[..candidate.start]);
-    replaced_line.push_str(&placeholder);
-    replaced_line.push_str(&line_body[candidate.end..]);
-    let mut after = String::with_capacity(contents.len() + placeholder.len());
-    for (index, piece) in contents.split_inclusive('\n').enumerate() {
-        if index == line_index {
-            after.push_str(&replaced_line);
-            after.push_str(line_ending);
-        } else {
-            after.push_str(piece);
-        }
-    }
+    let after = rewired.unwrap_or(probe);
 
     let current = fs::read_to_string(path).map_err(|source| FixError::Read {
         path: path.to_path_buf(),
@@ -262,6 +261,73 @@ fn apply_move_to_keyring(
         after,
         changed: true,
     })
+}
+
+/// Wrap every stdio MCP server that uses `placeholder` in `akv run --`, so the
+/// reference is resolved before the server starts.
+///
+/// Returns `Ok(None)` when no rewrite is needed. Fails when the reference sits
+/// somewhere `akv run` cannot resolve it (arguments, headers, remote servers).
+fn rewire_mcp_servers(
+    path: &Path,
+    contents: &str,
+    placeholder: &str,
+) -> Result<Option<String>, FixError> {
+    let Ok(mut document) = serde_json::from_str::<Value>(contents) else {
+        return Ok(None);
+    };
+    let Some(servers) = document
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(None);
+    };
+
+    let unsupported = || {
+        FixError::Unsupported(
+            "only secrets in the `env` block of a command-based MCP server can be migrated"
+                .to_owned(),
+        )
+    };
+    let mut changed = false;
+    for server in servers.values_mut() {
+        if !server.to_string().contains(placeholder) {
+            continue;
+        }
+        let Some(entry) = server.as_object_mut() else {
+            return Err(unsupported());
+        };
+        let outside_env = entry
+            .iter()
+            .any(|(key, value)| key != "env" && value.to_string().contains(placeholder));
+        let command = entry.get("command").and_then(Value::as_str);
+        let (false, Some(command)) = (outside_env, command.map(str::to_owned)) else {
+            return Err(unsupported());
+        };
+        if command == "akv" {
+            continue;
+        }
+        let mut args = vec![json!("run"), json!("--"), json!(command)];
+        match entry.get("args") {
+            Some(Value::Array(existing)) => args.extend(existing.iter().cloned()),
+            None => {}
+            Some(_) => return Err(unsupported()),
+        }
+        entry.insert("command".to_owned(), json!("akv"));
+        entry.insert("args".to_owned(), Value::Array(args));
+        changed = true;
+    }
+
+    if !changed {
+        return Ok(None);
+    }
+    let mut after =
+        serde_json::to_string_pretty(&document).map_err(|source| FixError::SerializeJson {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    after.push('\n');
+    Ok(Some(after))
 }
 
 /// Return the byte span `(start, end)` of the complete value in a single-line
@@ -937,5 +1003,38 @@ mod tests {
             crate::keyring_store::get_secret(service, account).unwrap(),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod mcp_rewire_tests {
+    use super::*;
+
+    const REF: &str = "keyring://akv/KEY";
+
+    fn rewire(input: &str) -> Result<Option<String>, FixError> {
+        rewire_mcp_servers(Path::new(".mcp.json"), input, REF)
+    }
+
+    #[test]
+    fn wraps_the_server_command_once() {
+        let input = r#"{"mcpServers":{"docs":{"command":"npx","args":["-y","docs"],"env":{"KEY":"keyring://akv/KEY"}}}}"#;
+        let output = rewire(input).unwrap().unwrap();
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["mcpServers"]["docs"]["command"], "akv");
+        assert_eq!(
+            value["mcpServers"]["docs"]["args"],
+            json!(["run", "--", "npx", "-y", "docs"])
+        );
+        assert!(rewire(&output).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_references_akv_run_cannot_resolve() {
+        let header =
+            r#"{"mcpServers":{"a":{"url":"https://x","headers":{"k":"keyring://akv/KEY"}}}}"#;
+        let arg = r#"{"mcpServers":{"a":{"command":"x","args":["keyring://akv/KEY"]}}}"#;
+        assert!(rewire(header).is_err());
+        assert!(rewire(arg).is_err());
     }
 }
