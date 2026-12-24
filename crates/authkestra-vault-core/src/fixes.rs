@@ -266,6 +266,10 @@ fn apply_move_to_keyring(
 /// Wrap every stdio MCP server that uses `placeholder` in `akv run --`, so the
 /// reference is resolved before the server starts.
 ///
+/// The rewrite edits only the affected server's `command` and `args` tokens in
+/// place, keeping every other line untouched so findings in the same file keep
+/// their scanned locations.
+///
 /// Returns `Ok(None)` when no rewrite is needed. Fails when the reference sits
 /// somewhere `akv run` cannot resolve it (arguments, headers, remote servers).
 fn rewire_mcp_servers(
@@ -273,13 +277,16 @@ fn rewire_mcp_servers(
     contents: &str,
     placeholder: &str,
 ) -> Result<Option<String>, FixError> {
-    let Ok(mut document) = serde_json::from_str::<Value>(contents) else {
+    let Ok(document) = serde_json::from_str::<Value>(contents) else {
         return Ok(None);
     };
-    let Some(servers) = document
-        .get_mut("mcpServers")
-        .and_then(Value::as_object_mut)
-    else {
+    let Some(servers) = document.get("mcpServers").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let Some(spanned) = parse_spanned_json(contents) else {
+        return Ok(None);
+    };
+    let Some(mcp_span) = spanned.member("mcpServers") else {
         return Ok(None);
     };
 
@@ -289,45 +296,389 @@ fn rewire_mcp_servers(
                 .to_owned(),
         )
     };
-    let mut changed = false;
-    for server in servers.values_mut() {
-        if !server.to_string().contains(placeholder) {
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (server_name, server) in servers {
+        let Some(entry) = server.as_object() else {
+            if value_contains_reference(server, placeholder) {
+                return Err(unsupported());
+            }
+            continue;
+        };
+
+        let mut uses_reference = false;
+        let mut has_invalid_reference = false;
+        for (key, value) in entry {
+            if key == "env" {
+                match value {
+                    Value::Object(env) => {
+                        for (env_key, env_value) in env {
+                            if contains_complete_reference(env_key, placeholder) {
+                                has_invalid_reference = true;
+                            }
+                            match env_value {
+                                Value::String(text) if text == placeholder => {
+                                    uses_reference = true;
+                                }
+                                Value::String(text)
+                                    if contains_complete_reference(text, placeholder) =>
+                                {
+                                    has_invalid_reference = true;
+                                }
+                                Value::String(_) => {}
+                                other if value_contains_reference(other, placeholder) => {
+                                    has_invalid_reference = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    other => {
+                        if contains_complete_reference(key, placeholder)
+                            || value_contains_reference(other, placeholder)
+                        {
+                            has_invalid_reference = true;
+                        }
+                    }
+                }
+            } else if contains_complete_reference(key, placeholder)
+                || value_contains_reference(value, placeholder)
+            {
+                has_invalid_reference = true;
+            }
+        }
+        if has_invalid_reference {
+            return Err(unsupported());
+        }
+        if !uses_reference {
             continue;
         }
-        let Some(entry) = server.as_object_mut() else {
+
+        let Some(command) = entry.get("command").and_then(Value::as_str) else {
             return Err(unsupported());
         };
-        let outside_env = entry
-            .iter()
-            .any(|(key, value)| key != "env" && value.to_string().contains(placeholder));
-        let command = entry.get("command").and_then(Value::as_str);
-        let (false, Some(command)) = (outside_env, command.map(str::to_owned)) else {
-            return Err(unsupported());
-        };
-        if command == "akv" {
-            continue;
-        }
-        let mut args = vec![json!("run"), json!("--"), json!(command)];
-        match entry.get("args") {
-            Some(Value::Array(existing)) => args.extend(existing.iter().cloned()),
-            None => {}
+        let existing_args = match entry.get("args") {
+            Some(Value::Array(existing)) => Some(existing),
+            None => None,
             Some(_) => return Err(unsupported()),
+        };
+        if command == "akv"
+            && existing_args
+                .and_then(|args| args.first())
+                .and_then(Value::as_str)
+                == Some("run")
+        {
+            continue;
         }
-        entry.insert("command".to_owned(), json!("akv"));
-        entry.insert("args".to_owned(), Value::Array(args));
-        changed = true;
+
+        let Some(server_span) = mcp_span.member(server_name) else {
+            return Ok(None);
+        };
+        if server_span.object_members().is_none() {
+            return Err(unsupported());
+        }
+        let Some(command_span) = server_span.member("command") else {
+            return Err(unsupported());
+        };
+        let new_command =
+            serde_json::to_string("akv").map_err(|source| FixError::SerializeJson {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        edits.push((command_span.start, command_span.end, new_command));
+
+        let prefix_args = [
+            json!("run"),
+            json!("--no-dotenv"),
+            json!("--"),
+            json!(command),
+        ];
+        match existing_args {
+            Some(_) => {
+                let Some(args_span) = server_span.member("args") else {
+                    return Err(unsupported());
+                };
+                let SpannedKind::Array(elements) = &args_span.kind else {
+                    return Err(unsupported());
+                };
+                let mut serialized = String::new();
+                for (index, arg) in prefix_args.iter().enumerate() {
+                    if index > 0 {
+                        serialized.push(',');
+                    }
+                    serialized.push_str(&serde_json::to_string(arg).map_err(|source| {
+                        FixError::SerializeJson {
+                            path: path.to_path_buf(),
+                            source,
+                        }
+                    })?);
+                }
+                if !elements.is_empty() {
+                    serialized.push(',');
+                }
+                let insert_at = args_span.start + 1;
+                edits.push((insert_at, insert_at, serialized));
+            }
+            None => {
+                let serialized = serde_json::to_string(&Value::Array(prefix_args.to_vec()))
+                    .map_err(|source| FixError::SerializeJson {
+                        path: path.to_path_buf(),
+                        source,
+                    })?;
+                let insert_at = server_span.end.saturating_sub(1);
+                edits.push((insert_at, insert_at, format!(r#","args":{serialized}"#)));
+            }
+        }
     }
 
-    if !changed {
+    if edits.is_empty() {
         return Ok(None);
     }
-    let mut after =
-        serde_json::to_string_pretty(&document).map_err(|source| FixError::SerializeJson {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    after.push('\n');
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+    let mut after = contents.to_owned();
+    for (start, end, replacement) in edits {
+        after.replace_range(start..end, &replacement);
+    }
     Ok(Some(after))
+}
+
+fn value_contains_reference(value: &Value, reference: &str) -> bool {
+    match value {
+        Value::String(text) => contains_complete_reference(text, reference),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| value_contains_reference(item, reference)),
+        Value::Object(entries) => entries.iter().any(|(key, value)| {
+            contains_complete_reference(key, reference)
+                || value_contains_reference(value, reference)
+        }),
+        _ => false,
+    }
+}
+
+/// Return whether `value` contains `reference` as a complete URI rather than
+/// as a prefix of a longer account name (for example `.../KEY_REMOTE`).
+fn contains_complete_reference(value: &str, reference: &str) -> bool {
+    let mut offset = 0;
+    while let Some(relative) = value[offset..].find(reference) {
+        let start = offset + relative;
+        let end = start + reference.len();
+        let before_complete = value[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_reference_continuation(ch));
+        let after_complete = value[end..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !is_reference_continuation(ch));
+        if before_complete && after_complete {
+            return true;
+        }
+        offset = end;
+    }
+    false
+}
+
+fn is_reference_continuation(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '\\' | '%' | ':' | '@')
+}
+
+struct SpannedValue {
+    start: usize,
+    end: usize,
+    kind: SpannedKind,
+}
+
+enum SpannedKind {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array(Vec<SpannedValue>),
+    Object(Vec<(String, SpannedValue)>),
+}
+
+impl SpannedValue {
+    fn object_members(&self) -> Option<&[(String, SpannedValue)]> {
+        match &self.kind {
+            SpannedKind::Object(members) => Some(members),
+            _ => None,
+        }
+    }
+
+    fn member(&self, key: &str) -> Option<&SpannedValue> {
+        self.object_members()?
+            .iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+}
+
+fn parse_spanned_json(source: &str) -> Option<SpannedValue> {
+    let mut parser = SpannedJsonParser {
+        source,
+        bytes: source.as_bytes(),
+        position: 0,
+    };
+    let value = parser.parse_value()?;
+    parser.skip_whitespace();
+    (parser.position == parser.bytes.len()).then_some(value)
+}
+
+struct SpannedJsonParser<'a> {
+    source: &'a str,
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl SpannedJsonParser<'_> {
+    fn parse_value(&mut self) -> Option<SpannedValue> {
+        self.skip_whitespace();
+        let start = self.position;
+        let kind = match *self.bytes.get(self.position)? {
+            b'{' => self.parse_object()?,
+            b'[' => self.parse_array()?,
+            b'"' => {
+                self.parse_string()?;
+                SpannedKind::String
+            }
+            b't' => {
+                self.expect_literal("true")?;
+                SpannedKind::Bool
+            }
+            b'f' => {
+                self.expect_literal("false")?;
+                SpannedKind::Bool
+            }
+            b'n' => {
+                self.expect_literal("null")?;
+                SpannedKind::Null
+            }
+            b'-' | b'0'..=b'9' => {
+                self.skip_number();
+                SpannedKind::Number
+            }
+            _ => return None,
+        };
+        Some(SpannedValue {
+            start,
+            end: self.position,
+            kind,
+        })
+    }
+
+    fn parse_object(&mut self) -> Option<SpannedKind> {
+        self.position += 1;
+        self.skip_whitespace();
+        let mut members = Vec::new();
+        if self.bytes.get(self.position) == Some(&b'}') {
+            self.position += 1;
+            return Some(SpannedKind::Object(members));
+        }
+        loop {
+            self.skip_whitespace();
+            let key = self.parse_string()?;
+            self.skip_whitespace();
+            if self.bytes.get(self.position) != Some(&b':') {
+                return None;
+            }
+            self.position += 1;
+            let value = self.parse_value()?;
+            members.push((key, value));
+            self.skip_whitespace();
+            match self.bytes.get(self.position) {
+                Some(b',') => self.position += 1,
+                Some(b'}') => {
+                    self.position += 1;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        Some(SpannedKind::Object(members))
+    }
+
+    fn parse_array(&mut self) -> Option<SpannedKind> {
+        self.position += 1;
+        self.skip_whitespace();
+        let mut items = Vec::new();
+        if self.bytes.get(self.position) == Some(&b']') {
+            self.position += 1;
+            return Some(SpannedKind::Array(items));
+        }
+        loop {
+            let value = self.parse_value()?;
+            items.push(value);
+            self.skip_whitespace();
+            match self.bytes.get(self.position) {
+                Some(b',') => self.position += 1,
+                Some(b']') => {
+                    self.position += 1;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        Some(SpannedKind::Array(items))
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        let start = self.position;
+        if self.bytes.get(self.position) != Some(&b'"') {
+            return None;
+        }
+        self.position += 1;
+        loop {
+            let byte = *self.bytes.get(self.position)?;
+            match byte {
+                b'"' => {
+                    self.position += 1;
+                    break;
+                }
+                b'\\' => {
+                    self.position += 1;
+                    self.bytes.get(self.position)?;
+                    self.position += 1;
+                }
+                0..=0x1f => return None,
+                _ => self.position += 1,
+            }
+        }
+        serde_json::from_str(&self.source[start..self.position]).ok()
+    }
+
+    fn skip_number(&mut self) {
+        while let Some(byte) = self.bytes.get(self.position) {
+            if matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                self.position += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn expect_literal(&mut self, literal: &str) -> Option<()> {
+        if self
+            .source
+            .get(self.position..self.position + literal.len())
+            == Some(literal)
+        {
+            self.position += literal.len();
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn skip_whitespace(&mut self) {
+        while self
+            .bytes
+            .get(self.position)
+            .is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+        {
+            self.position += 1;
+        }
+    }
 }
 
 /// Return the byte span `(start, end)` of the complete value in a single-line
@@ -1024,9 +1375,27 @@ mod mcp_rewire_tests {
         assert_eq!(value["mcpServers"]["docs"]["command"], "akv");
         assert_eq!(
             value["mcpServers"]["docs"]["args"],
-            json!(["run", "--", "npx", "-y", "docs"])
+            json!(["run", "--no-dotenv", "--", "npx", "-y", "docs"])
         );
         assert!(rewire(&output).unwrap().is_none());
+    }
+
+    #[test]
+    fn wraps_server_without_args_and_preserves_key_order() {
+        let input =
+            r#"{"z":1,"mcpServers":{"docs":{"env":{"KEY":"keyring://akv/KEY"},"command":"node"}}}"#;
+        let output = rewire(input).unwrap().unwrap();
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["mcpServers"]["docs"]["command"], "akv");
+        assert_eq!(
+            value["mcpServers"]["docs"]["args"],
+            json!(["run", "--no-dotenv", "--", "node"])
+        );
+        let z = output.find(r#""z":1"#).unwrap();
+        let mcp = output.find(r#""mcpServers""#).unwrap();
+        let env = output.find(r#""env""#).unwrap();
+        let command = output.find(r#""command""#).unwrap();
+        assert!(z < mcp && mcp < env && env < command);
     }
 
     #[test]
@@ -1034,7 +1403,111 @@ mod mcp_rewire_tests {
         let header =
             r#"{"mcpServers":{"a":{"url":"https://x","headers":{"k":"keyring://akv/KEY"}}}}"#;
         let arg = r#"{"mcpServers":{"a":{"command":"x","args":["keyring://akv/KEY"]}}}"#;
+        let composite_env =
+            r#"{"mcpServers":{"a":{"command":"x","env":{"K":"Bearer keyring://akv/KEY"}}}}"#;
         assert!(rewire(header).is_err());
         assert!(rewire(arg).is_err());
+        assert!(rewire(composite_env).is_err());
+    }
+
+    #[test]
+    fn ignores_similarly_prefixed_account_references() {
+        let input = r#"{"mcpServers":{"docs":{"command":"npx","args":["-y","docs"],"env":{"KEY":"keyring://akv/KEY"}},"remote":{"url":"https://x","headers":{"k":"Bearer keyring://akv/KEY_REMOTE"}},"other":{"command":"node","env":{"OTHER":"keyring://akv/KEY_REMOTE"}}}}"#;
+        let output = rewire(input).unwrap().unwrap();
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["mcpServers"]["docs"]["command"], "akv");
+        assert_eq!(value["mcpServers"]["remote"]["url"], "https://x");
+        assert!(value["mcpServers"]["remote"].get("commands").is_none());
+        assert_eq!(value["mcpServers"]["other"]["command"], "node");
+        assert_eq!(
+            value["mcpServers"]["other"]["env"]["OTHER"],
+            "keyring://akv/KEY_REMOTE"
+        );
+    }
+
+    #[test]
+    fn preserves_line_layout_for_other_findings() {
+        let input = concat!(
+            "{\n",
+            "  \"mcpServers\": {\n",
+            "    \"one\": {\n",
+            "      \"command\": \"npx\",\n",
+            "      \"args\": [\"-y\", \"one\"],\n",
+            "      \"env\": { \"KEY\": \"keyring://akv/KEY\" }\n",
+            "    },\n",
+            "    \"two\": {\n",
+            "      \"command\": \"node\",\n",
+            "      \"env\": { \"OTHER\": \"keep\" }\n",
+            "    }\n",
+            "  }\n",
+            "}\n",
+        );
+        let output = rewire(input).unwrap().unwrap();
+        assert_eq!(output.lines().count(), input.lines().count());
+        let line_of = |text: &str, needle: &str| {
+            text.lines().position(|line| line.contains(needle)).unwrap() + 1
+        };
+        assert_eq!(line_of(&output, "\"two\""), line_of(input, "\"two\""));
+        assert_eq!(line_of(&output, "\"OTHER\""), line_of(input, "\"OTHER\""));
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            value["mcpServers"]["one"]["args"],
+            json!(["run", "--no-dotenv", "--", "npx", "-y", "one"])
+        );
+    }
+
+    #[test]
+    fn move_to_keyring_keeps_remaining_mcp_findings_applicable() {
+        use crate::keyring_store::test_support::use_mock_keyring;
+
+        use_mock_keyring();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".mcp.json");
+        let first = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx";
+        let second = "sk-proj-ZyXwVuTsRqPoNmLkJiHgFeDc";
+        let original = format!(
+            r#"{{"mcpServers":{{"one":{{"command":"npx","args":["-y","one"],"env":{{"OPENAI_API_KEY":"{first}"}}}},"two":{{"command":"node","args":["two.js"],"env":{{"SECOND_KEY":"{second}"}}}}}}}}"#
+        );
+        fs::write(&path, &original).unwrap();
+
+        let first_action = FixAction::MoveToKeyring {
+            finding_id: "finding-first".to_owned(),
+            file_path: path.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(first),
+            service: "akv".to_owned(),
+            account: "first-account".to_owned(),
+        };
+        apply_fix(&first_action).unwrap();
+
+        let after_first = fs::read_to_string(&path).unwrap();
+        assert_eq!(after_first.lines().count(), 1);
+        assert!(after_first.contains(second));
+
+        let second_action = FixAction::MoveToKeyring {
+            finding_id: "finding-second".to_owned(),
+            file_path: path.to_string_lossy().into_owned(),
+            line_number: Some(1),
+            fingerprint: fingerprint_secret(second),
+            service: "akv".to_owned(),
+            account: "second-account".to_owned(),
+        };
+        apply_fix(&second_action).unwrap();
+
+        let after_second = fs::read_to_string(&path).unwrap();
+        assert_eq!(after_second.lines().count(), 1);
+        assert!(!after_second.contains(first));
+        assert!(!after_second.contains(second));
+        let value: Value = serde_json::from_str(&after_second).unwrap();
+        assert_eq!(value["mcpServers"]["one"]["command"], "akv");
+        assert_eq!(value["mcpServers"]["two"]["command"], "akv");
+        assert_eq!(
+            value["mcpServers"]["one"]["args"],
+            json!(["run", "--no-dotenv", "--", "npx", "-y", "one"])
+        );
+        assert_eq!(
+            value["mcpServers"]["two"]["args"],
+            json!(["run", "--no-dotenv", "--", "node", "two.js"])
+        );
     }
 }

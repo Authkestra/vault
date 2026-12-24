@@ -84,15 +84,18 @@ pub fn parse_secret_ref(value: &str) -> Result<Option<SecretRef>, ()> {
 }
 
 /// Load key/value pairs from an explicit `--env-file` or from `default_path`
-/// when present.
+/// when present. Passing `None` for `default_path` disables implicit dotenv
+/// loading.
 pub fn load_dotenv_entries(
     env_file: Option<&Path>,
-    default_path: &Path,
+    default_path: Option<&Path>,
 ) -> Result<Vec<(String, String)>, EnvError> {
     let path = match env_file {
         Some(explicit) => explicit,
-        None if default_path.exists() => default_path,
-        None => return Ok(Vec::new()),
+        None => match default_path {
+            Some(path) if path.exists() => path,
+            _ => return Ok(Vec::new()),
+        },
     };
 
     let iter = dotenvy::from_path_iter(path).map_err(|source| EnvError::EnvFileRead {
