@@ -25,6 +25,9 @@ enum Commands {
         /// Path to a .env file (defaults to ./.env if present).
         #[arg(long, value_name = "PATH")]
         env_file: Option<PathBuf>,
+        /// Do not load the default ./.env file; explicit --env-file still applies.
+        #[arg(long)]
+        no_dotenv: bool,
         /// Command and arguments to execute.
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -70,7 +73,11 @@ fn main() {
 
 fn dispatch(command: Commands) -> Result<i32, Box<dyn std::error::Error>> {
     match command {
-        Commands::Run { env_file, command } => run_command(env_file.as_deref(), &command),
+        Commands::Run {
+            env_file,
+            no_dotenv,
+            command,
+        } => run_command(env_file.as_deref(), no_dotenv, &command),
         Commands::Set { account, service } => {
             set_command(&service, &account)?;
             Ok(0)
@@ -88,13 +95,15 @@ fn dispatch(command: Commands) -> Result<i32, Box<dyn std::error::Error>> {
 
 fn run_command(
     env_file: Option<&Path>,
+    no_dotenv: bool,
     command: &[String],
 ) -> Result<i32, Box<dyn std::error::Error>> {
     let (program, args) = command
         .split_first()
         .ok_or("missing command to execute after '--'")?;
 
-    let dotenv_entries = env::load_dotenv_entries(env_file, Path::new(".env"))?;
+    let default_env = (!no_dotenv).then_some(Path::new(".env"));
+    let dotenv_entries = env::load_dotenv_entries(env_file, default_env)?;
     let resolved = env::resolve_env_os(std::env::vars_os(), dotenv_entries)?;
 
     let status = Command::new(program)
@@ -233,7 +242,7 @@ mod tests {
         )
         .unwrap();
 
-        let entries = load_dotenv_entries(Some(&env_file), Path::new(".env")).unwrap();
+        let entries = load_dotenv_entries(Some(&env_file), Some(Path::new(".env"))).unwrap();
         let base_env = vec![("BASE_PLAIN".to_owned(), "stays-untouched".to_owned())];
         let resolved = resolve_env(base_env, entries).unwrap();
 
@@ -301,7 +310,7 @@ mod tests {
         )
         .unwrap();
 
-        let entries = load_dotenv_entries(Some(&env_file), Path::new(".env")).unwrap();
+        let entries = load_dotenv_entries(Some(&env_file), Some(Path::new(".env"))).unwrap();
         let error = resolve_env(Vec::new(), entries).unwrap_err();
 
         match &error {
@@ -345,10 +354,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("does-not-exist.env");
 
-        let default_entries = load_dotenv_entries(None, &missing).unwrap();
+        let default_entries = load_dotenv_entries(None, Some(&missing)).unwrap();
         assert!(default_entries.is_empty());
 
-        let explicit_error = load_dotenv_entries(Some(&missing), &missing).unwrap_err();
+        let disabled_entries = load_dotenv_entries(None, None).unwrap();
+        assert!(disabled_entries.is_empty());
+
+        let explicit_error = load_dotenv_entries(Some(&missing), Some(&missing)).unwrap_err();
         assert!(matches!(explicit_error, EnvError::EnvFileRead { .. }));
     }
 
@@ -366,9 +378,29 @@ mod tests {
         ])
         .unwrap();
         match run_cli.command {
-            Commands::Run { env_file, command } => {
+            Commands::Run {
+                env_file,
+                no_dotenv,
+                command,
+            } => {
                 assert_eq!(env_file, Some(PathBuf::from("custom.env")));
+                assert!(!no_dotenv);
                 assert_eq!(command, vec!["cmd", "--flag", "val"]);
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
+
+        let no_dotenv_cli =
+            Cli::try_parse_from(["akv", "run", "--no-dotenv", "--", "cmd"]).unwrap();
+        match no_dotenv_cli.command {
+            Commands::Run {
+                env_file,
+                no_dotenv,
+                command,
+            } => {
+                assert_eq!(env_file, None);
+                assert!(no_dotenv);
+                assert_eq!(command, vec!["cmd"]);
             }
             other => panic!("expected Run, got {other:?}"),
         }
@@ -445,7 +477,7 @@ mod tests {
         let leaked_secret = "super-secret-syntax-leak";
         fs::write(&env_file, format!("API_KEY={leaked_secret} trailing\n")).unwrap();
 
-        let error = load_dotenv_entries(Some(&env_file), Path::new(".env")).unwrap_err();
+        let error = load_dotenv_entries(Some(&env_file), Some(Path::new(".env"))).unwrap_err();
         assert!(matches!(error, EnvError::EnvFileRead { .. }));
         let message = error.to_string();
         assert!(message.contains(&env_file.to_string_lossy().into_owned()));
