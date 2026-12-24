@@ -2,6 +2,7 @@
 //! memory, manages keyring entries, and runs masked secret scans.
 
 mod env;
+mod hook;
 mod mcp;
 mod scan;
 mod tty;
@@ -63,6 +64,18 @@ enum Commands {
     },
     /// Run a stdio MCP server exposing the secret scanner as a tool.
     Mcp,
+    /// Handle agent tool lifecycle hooks.
+    Hook {
+        #[command(subcommand)]
+        event: HookEvent,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HookEvent {
+    /// Block agent tool calls that read secret files.
+    #[command(name = "pre-tool-use")]
+    PreToolUse,
 }
 
 fn main() {
@@ -111,6 +124,13 @@ fn dispatch(command: Commands) -> Result<i32, Box<dyn std::error::Error>> {
             mcp::serve_stdio()?;
             Ok(0)
         }
+        Commands::Hook { event } => match event {
+            HookEvent::PreToolUse => {
+                let stdin = std::io::stdin();
+                let mut stderr = std::io::stderr().lock();
+                Ok(hook::run_pre_tool_use(stdin.lock(), &mut stderr))
+            }
+        },
     }
 }
 
@@ -413,6 +433,14 @@ mod tests {
         match mcp_cli.command {
             Commands::Mcp => {}
             other => panic!("expected Mcp, got {other:?}"),
+        }
+
+        let hook_cli = Cli::try_parse_from(["akv", "hook", "pre-tool-use"]).unwrap();
+        match hook_cli.command {
+            Commands::Hook {
+                event: HookEvent::PreToolUse,
+            } => {}
+            other => panic!("expected Hook PreToolUse, got {other:?}"),
         }
     }
 

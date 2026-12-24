@@ -6,7 +6,7 @@
 
 - `crates/authkestra-vault-core`: scanning engine for `.env` files, agent configs (`.mcp.json`, `claude_desktop_config.json`, `.claude/settings.json`), AWS credentials, SSH private keys, and structured config files. Unignored or Git-tracked `.env` files are elevated to High severity. Skips dependency, build, and cache directories (`.git`, `node_modules`, `target`, `.turbo`, `.next`, `.nuxt`, `.cache`, `.parcel-cache`, `.vite`, `.svelte-kit`, `.gradle`, `dist`, `build`, `out`, `coverage`, `__pycache__`, `.venv`, `venv`), binary files, and files over 1 MiB.
 - `apps/desktop`: Tauri v2 desktop app backed by the OS keyring (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows). Left sidebar switches between **Scanner** and **Vault** and manages scan roots; center pane shows findings or the Vault metadata table; right docked inspector previews masked diffs before applying fixes.
-- `crates/akv-cli`: `akv` CLI binary (`run`, `set`, `delete`, `scan`, `mcp`) that resolves `keyring://<service>/<account>` and `akv://<service>/<account>` values in memory for child processes.
+- `crates/akv-cli`: `akv` CLI binary (`run`, `set`, `delete`, `scan`, `mcp`, `hook pre-tool-use`) that resolves `keyring://<service>/<account>` and `akv://<service>/<account>` values in memory for child processes.
 
 ## Installation
 
@@ -153,6 +153,32 @@ Add it to an MCP client configuration, for example:
 ```
 
 The server speaks JSON-RPC 2.0 with one message per line on stdin/stdout and writes nothing else to stdout.
+
+### 6. Block agent access to secret files
+
+Add a Claude Code `PreToolUse` hook to `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit|Write|Grep|Glob|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "akv hook pre-tool-use"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`akv hook pre-tool-use` reads the hook payload from stdin. It exits `2` with an `akv hook: ...` reason on stderr when a file tool targets an env or private key file, or when a `Bash` command references one (for example `.env`, `.env.local`, `.env.bak`, `id_rsa`, `id_ed25519`, or `.pem`); safe files such as `.env.example` are allowed. Malformed input also exits `2`.
+
+This hook is best-effort: it only inspects the tool input it receives, and a shell command can bypass it (for example by constructing a filename at runtime or running a script). `akv` never edits user settings automatically. Keep OS filesystem permissions and `akv scan` checks in place.
 
 ## Security invariant
 
