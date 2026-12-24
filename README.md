@@ -39,6 +39,24 @@ Install the desktop bundle (`.dmg` on macOS, `.msi` or `.exe` on Windows), then 
 - macOS x86_64: `akv-<tag>-x86_64-apple-darwin.tar.gz`
 - Windows x86_64: `akv-<tag>-x86_64-pc-windows-msvc.zip`
 
+### Install the CLI with cargo-binstall
+
+`akv-cli` is not published to crates.io, so install it from the repository with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall):
+
+```sh
+cargo binstall --git https://github.com/Authkestra/vault akv-cli
+```
+
+### Homebrew and Scoop
+
+Manifests live in [`packaging/`](packaging) and are published to `Authkestra/homebrew-tap` and `Authkestra/scoop-bucket`:
+
+```sh
+brew install authkestra/tap/akv
+scoop bucket add authkestra https://github.com/Authkestra/scoop-bucket
+scoop install akv
+```
+
 ### From source
 
 Requirements: Rust `1.89+`, Node.js `22+`, and the native Tauri v2 prerequisites for your OS. On Debian or Ubuntu:

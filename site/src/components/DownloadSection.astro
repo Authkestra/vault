@@ -43,6 +43,22 @@ const platforms = [
     verifyCmd: `Get-FileHash .\\akv-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
   },
   {
+    id: 'cli',
+    label: 'Package managers',
+    summary: 'Install only the akv CLI with Homebrew (macOS, Linux x86_64), Scoop (Windows), or cargo-binstall (prebuilt binaries, all platforms). akv-cli is not published to crates.io.',
+    artifacts: [],
+    verifyLabel: 'Install the CLI',
+    verifyCmd: `# Homebrew
+brew install authkestra/tap/akv
+
+# Scoop
+scoop bucket add authkestra https://github.com/Authkestra/scoop-bucket
+scoop install akv
+
+# cargo-binstall
+cargo binstall --git https://github.com/Authkestra/vault akv-cli`,
+  },
+  {
     id: 'source',
     label: 'From source',
     summary: 'Requires Rust 1.89+, Node.js 22+, and native Tauri v2 OS libraries (libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, librsvg2-dev, patchelf, libxdo-dev on Debian/Ubuntu).',
