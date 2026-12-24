@@ -71,6 +71,21 @@ akv scan ~/projects/my-app
 
 When no path is passed, `akv scan` scans the current directory (`.`). Output contains severity, location, key name, rule ID, Git status, and a masked preview.
 
+To block commits that would stage an exposed secret, add this executable pre-commit hook at `.git/hooks/pre-commit`:
+
+```sh
+#!/bin/sh
+exec akv scan --staged --fail-on medium
+```
+
+In CI, run:
+
+```sh
+akv scan . --fail-on medium
+```
+
+`--fail-on <low|medium|high>` exits `1` when any finding is at or above that severity; without it, `akv scan` exits `0`. Scan errors exit `2`. `--staged` scans the staged Git index instead of the working tree, cannot be combined with explicit paths, and exits `2` outside a Git repository.
+
 ### 2. Migrate a secret to the OS keyring
 
 Select a finding in **Scanner** to open the right inspector, then choose **Move to OS keyring**. `akv` previews the masked diff, stores the value in the OS keyring under service `akv`, verifies it can read the value back, and atomically replaces the plaintext assignment with `keyring://akv/<account>` without writing a `.bak` backup. Private key files are excluded from keyring migration. The same inspector offers `.gitignore` updates and `~/.claude/settings.json` `permissions.deny` rules, which still write a `.bak` backup before modifying the file.
