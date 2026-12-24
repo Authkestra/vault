@@ -2,3 +2,5 @@
 node_modules
 dist
 /apps/desktop/src-tauri/gen/
+/plans/
+/PLAN.md
