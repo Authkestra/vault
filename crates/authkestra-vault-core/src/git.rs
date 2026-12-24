@@ -9,6 +9,8 @@
 //! created in tests and for worktrees whose `.git` is a pointer file.
 //! Tracked-file detection delegates to `git ls-files`.
 
+use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -31,10 +33,15 @@ pub fn find_git_root(path: &Path) -> Option<PathBuf> {
 ///
 /// `.gitignore` files are evaluated from the deepest directory up to the
 /// repository root, matching Git's precedence for nested ignore files.
-/// `.git/info/exclude` is checked last.
-pub fn check_git_ignored(path: &Path) -> bool {
+/// `.git/info/exclude` is checked last. Every ignore file is resolved and must
+/// stay within `confinement_root` before it is read, so a symlink cannot make
+/// Git ignore evaluation read files outside the scan boundary.
+pub fn check_git_ignored(path: &Path, confinement_root: &Path) -> bool {
     let Some(root) = find_git_root(path) else {
         return true;
+    };
+    let Ok(canonical_boundary) = fs::canonicalize(confinement_root) else {
+        return false;
     };
     if !path.starts_with(&root) {
         return false;
@@ -47,8 +54,8 @@ pub fn check_git_ignored(path: &Path) -> bool {
             .take_while(|ancestor| ancestor.starts_with(&root))
         {
             let candidate = directory.join(".gitignore");
-            if candidate.is_file()
-                && let Some(ignored) = gitignore_verdict(&candidate, directory, path)
+            if let Some(ignore_file) = confined_ignore_file(&candidate, &canonical_boundary)
+                && let Some(ignored) = gitignore_verdict(&ignore_file, directory, path)
             {
                 return ignored;
             }
@@ -57,8 +64,8 @@ pub fn check_git_ignored(path: &Path) -> bool {
 
     // Repository-level fallback rules.
     let exclude = root.join(".git").join("info").join("exclude");
-    if exclude.is_file()
-        && let Some(ignored) = gitignore_verdict(&exclude, &root, path)
+    if let Some(exclude_file) = confined_ignore_file(&exclude, &canonical_boundary)
+        && let Some(ignored) = gitignore_verdict(&exclude_file, &root, path)
     {
         return ignored;
     }
@@ -66,15 +73,36 @@ pub fn check_git_ignored(path: &Path) -> bool {
     false
 }
 
+/// Canonicalize an ignore file and allow reading it only inside the boundary.
+fn confined_ignore_file(candidate: &Path, canonical_boundary: &Path) -> Option<PathBuf> {
+    let canonical = fs::canonicalize(candidate).ok()?;
+    if !canonical.starts_with(canonical_boundary) {
+        return None;
+    }
+    fs::metadata(&canonical)
+        .is_ok_and(|metadata| metadata.is_file())
+        .then_some(canonical)
+}
+
 /// Return `true` when `path` is currently tracked by Git.
 ///
 /// A file can remain tracked even after it is added to `.gitignore`: ignore
 /// rules only affect untracked files. Returns `false` outside a repository,
-/// for untracked paths, or when `git` cannot be run.
-pub fn check_git_tracked(path: &Path) -> bool {
+/// outside the confinement boundary, for untracked paths, or when `git` cannot
+/// be run.
+pub fn check_git_tracked(path: &Path, confinement_root: &Path) -> bool {
     let Some(root) = find_git_root(path) else {
         return false;
     };
+    let Ok(canonical_boundary) = fs::canonicalize(confinement_root) else {
+        return false;
+    };
+    let Ok(canonical_root) = fs::canonicalize(&root) else {
+        return false;
+    };
+    if !canonical_root.starts_with(&canonical_boundary) {
+        return false;
+    }
     let Ok(relative) = path.strip_prefix(&root) else {
         return false;
     };
@@ -103,10 +131,23 @@ pub fn check_git_tracked(path: &Path) -> bool {
 /// (`!pattern`) match, and `None` when the file does not decide the path.
 fn gitignore_verdict(gitignore_path: &Path, directory: &Path, path: &Path) -> Option<bool> {
     let relative = path.strip_prefix(directory).ok()?;
+    let file = fs::File::open(gitignore_path).ok()?;
     let mut builder = GitignoreBuilder::new(directory);
     // Partial errors (for example one malformed glob) are not fatal: every
     // other rule in the file still applies.
-    let _ = builder.add(gitignore_path);
+    for (index, line) in BufReader::new(file).lines().enumerate() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => continue,
+            Err(_) => break,
+        };
+        let line = if index == 0 {
+            line.trim_start_matches('\u{feff}').to_owned()
+        } else {
+            line
+        };
+        let _ = builder.add_line(Some(gitignore_path.to_path_buf()), &line);
+    }
     let matcher = builder.build().ok()?;
     let matched = matcher.matched_path_or_any_parents(relative, path.is_dir());
 
@@ -156,7 +197,7 @@ mod tests {
         fs::write(&file, "SECRET=1\n").unwrap();
 
         assert_eq!(find_git_root(&file), None);
-        assert!(check_git_ignored(&file));
+        assert!(check_git_ignored(&file, directory.path()));
     }
 
     #[test]
@@ -167,10 +208,10 @@ mod tests {
         let file = root.join(".env");
         fs::write(&file, "SECRET=1\n").unwrap();
 
-        assert!(!check_git_ignored(&file));
+        assert!(!check_git_ignored(&file, root));
 
         fs::write(root.join(".gitignore"), ".env\n").unwrap();
-        assert!(check_git_ignored(&file));
+        assert!(check_git_ignored(&file, root));
     }
 
     #[test]
@@ -196,15 +237,15 @@ mod tests {
         fs::write(&file, "SECRET=1\n").unwrap();
         run(&["add", ".env"]);
         run(&["commit", "-q", "-m", "add env"]);
-        assert!(check_git_tracked(&file));
+        assert!(check_git_tracked(&file, root));
 
         fs::write(root.join(".gitignore"), ".env\n").unwrap();
-        assert!(check_git_ignored(&file));
-        assert!(check_git_tracked(&file));
+        assert!(check_git_ignored(&file, root));
+        assert!(check_git_tracked(&file, root));
 
         let untracked = root.join("untracked.env");
         fs::write(&untracked, "SECRET=2\n").unwrap();
-        assert!(!check_git_tracked(&untracked));
+        assert!(!check_git_tracked(&untracked, root));
     }
 
     #[test]
@@ -217,10 +258,10 @@ mod tests {
         let file = root.join("config").join("app.env");
         fs::write(&file, "SECRET=1\n").unwrap();
 
-        assert!(check_git_ignored(&file));
+        assert!(check_git_ignored(&file, root));
 
         fs::write(root.join("config").join(".gitignore"), "!app.env\n").unwrap();
-        assert!(!check_git_ignored(&file));
+        assert!(!check_git_ignored(&file, root));
     }
 
     #[test]
@@ -252,13 +293,93 @@ mod tests {
         run(&["add", "--", "-config.json", "config1.json"]);
         run(&["commit", "-q", "-m", "track dash and plain config"]);
 
-        assert!(check_git_tracked(&dash_file));
-        assert!(check_git_tracked(&plain_file));
-        assert!(!check_git_tracked(&glob_file));
+        assert!(check_git_tracked(&dash_file, root));
+        assert!(check_git_tracked(&plain_file, root));
+        assert!(!check_git_tracked(&glob_file, root));
 
         run(&["--literal-pathspecs", "add", "--", "config[1].json"]);
         run(&["commit", "-q", "-m", "track literal glob file"]);
 
-        assert!(check_git_tracked(&glob_file));
+        assert!(check_git_tracked(&glob_file, root));
+    }
+
+    #[test]
+    fn honors_repository_info_exclude_inside_confinement() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir_all(root.join(".git").join("info")).unwrap();
+        fs::write(root.join(".git").join("info").join("exclude"), ".env\n").unwrap();
+        let file = root.join(".env");
+        fs::write(&file, "SECRET=1\n").unwrap();
+
+        assert!(check_git_ignored(&file, root));
+    }
+
+    #[test]
+    fn does_not_read_ignore_files_outside_confinement_boundary() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join(".git")).unwrap();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        let file = nested.join(".env");
+        fs::write(&file, "SECRET=1\n").unwrap();
+
+        assert!(!check_git_ignored(&file, &nested));
+        assert!(check_git_ignored(&file, root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_gitignore_symlink_outside_confinement() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repo");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let outside = directory.path().join("outside.gitignore");
+        fs::write(&outside, ".env\n").unwrap();
+        symlink(&outside, root.join(".gitignore")).unwrap();
+        let file = root.join(".env");
+        fs::write(&file, "SECRET=1\n").unwrap();
+
+        assert!(!check_git_ignored(&file, &root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_ancestor_gitignore_symlink_outside_confinement() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repo");
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        let outside = directory.path().join("outside.gitignore");
+        fs::write(&outside, ".env\n").unwrap();
+        symlink(&outside, root.join(".gitignore")).unwrap();
+        let file = nested.join(".env");
+        fs::write(&file, "SECRET=1\n").unwrap();
+
+        assert!(!check_git_ignored(&file, &root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_exclude_symlink_outside_confinement() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("repo");
+        fs::create_dir_all(root.join(".git").join("info")).unwrap();
+        let outside = directory.path().join("outside.exclude");
+        fs::write(&outside, ".env\n").unwrap();
+        symlink(&outside, root.join(".git").join("info").join("exclude")).unwrap();
+        let file = root.join(".env");
+        fs::write(&file, "SECRET=1\n").unwrap();
+
+        assert!(!check_git_ignored(&file, &root));
     }
 }

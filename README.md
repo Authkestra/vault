@@ -6,7 +6,7 @@
 
 - `crates/authkestra-vault-core`: scanning engine for `.env` files, agent configs (`.mcp.json`, `claude_desktop_config.json`, `.claude/settings.json`), AWS credentials, SSH private keys, and structured config files. Unignored or Git-tracked `.env` files are elevated to High severity. Skips dependency, build, and cache directories (`.git`, `node_modules`, `target`, `.turbo`, `.next`, `.nuxt`, `.cache`, `.parcel-cache`, `.vite`, `.svelte-kit`, `.gradle`, `dist`, `build`, `out`, `coverage`, `__pycache__`, `.venv`, `venv`), binary files, and files over 1 MiB.
 - `apps/desktop`: Tauri v2 desktop app backed by the OS keyring (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows). Left sidebar switches between **Scanner** and **Vault** and manages scan roots; center pane shows findings or the Vault metadata table; right docked inspector previews masked diffs before applying fixes.
-- `crates/akv-cli`: `akv` CLI binary (`run`, `set`, `delete`, `scan`) that resolves `keyring://<service>/<account>` and `akv://<service>/<account>` values in memory for child processes.
+- `crates/akv-cli`: `akv` CLI binary (`run`, `set`, `delete`, `scan`, `mcp`) that resolves `keyring://<service>/<account>` and `akv://<service>/<account>` values in memory for child processes.
 
 ## Installation
 
@@ -134,6 +134,25 @@ akv run --env-file .env.local -- python app.py
 ```
 
 `akv run` loads `./.env` (or `--env-file`) over the current environment, resolves `keyring://<service>/<account>` and `akv://<service>/<account>` entries in memory, and spawns the child process. Missing entries fail before launch with the variable name, service, and account; malformed references report the variable name and expected URI format. Neither error prints any resolved values.
+
+### 5. Expose scanning to MCP clients with `akv mcp`
+
+`akv mcp` runs a stdio Model Context Protocol server exposing one `scan` tool. The optional `path` argument defaults to `.`; paths are canonicalized and must stay inside the server's working directory, and scan and Git ignore reads are confined to that directory. Results include only the relative file path, line, key name, rule ID, and severity — never raw secrets, masked previews, or fingerprints; detected credential patterns in file paths or key names are redacted.
+
+Add it to an MCP client configuration, for example:
+
+```json
+{
+  "mcpServers": {
+    "akv": {
+      "command": "akv",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The server speaks JSON-RPC 2.0 with one message per line on stdin/stdout and writes nothing else to stdout.
 
 ## Security invariant
 
