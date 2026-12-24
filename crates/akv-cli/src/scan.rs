@@ -66,7 +66,7 @@ fn scan_staged_in<W: Write>(
 ) -> Result<i32, Box<dyn std::error::Error>> {
     let repo_root = git_repo_root(working_dir)?;
     let staged_files = list_staged_files(&repo_root)?;
-    let temp = tempfile::tempdir()?;
+    let temp = staged_tempdir()?;
 
     for relative_path in &staged_files {
         let content = read_staged_file(&repo_root, relative_path)?;
@@ -83,6 +83,20 @@ fn scan_staged_in<W: Write>(
     };
 
     report_scan(&config, fail_on, Some(temp.path()), out)
+}
+
+#[cfg(unix)]
+fn staged_tempdir() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut builder = tempfile::Builder::new();
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    builder.tempdir()
+}
+
+#[cfg(not(unix))]
+fn staged_tempdir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::tempdir()
 }
 
 fn report_scan<W: Write>(
@@ -102,6 +116,11 @@ fn report_scan<W: Write>(
             && let Ok(relative) = Path::new(&finding.file_path).strip_prefix(root)
         {
             finding.file_path = relative.to_string_lossy().into_owned();
+        }
+
+        if strip_root.is_some() {
+            finding.severity = Severity::High;
+            finding.is_git_tracked = true;
         }
 
         match finding.severity {
@@ -189,7 +208,7 @@ fn list_staged_files(repo_root: &Path) -> Result<Vec<PathBuf>, Box<dyn std::erro
             "diff",
             "--cached",
             "--name-only",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACMRT",
             "-z",
         ])
         .output()
@@ -299,7 +318,7 @@ mod tests {
     const RAW_SECRET: &str = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx"; // gitleaks:allow
     const GENERIC_SECRET: &str = "Ab9Kx3Qw8Lm2Tz6R5Vp8Yc"; // gitleaks:allow
 
-    fn run_git(dir: &Path, args: &[&str]) {
+    fn git_output(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
             .current_dir(dir)
             .args(args)
@@ -310,6 +329,11 @@ mod tests {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let _ = git_output(dir, args);
     }
 
     fn init_git_repo() -> tempfile::TempDir {
@@ -453,6 +477,70 @@ mod tests {
             "output: {output}"
         );
         assert!(!output.contains(RAW_SECRET), "raw secret leaked: {output}");
+    }
+
+    #[test]
+    fn staged_scan_reports_generic_secret_as_high_and_git_tracked() {
+        let repo = init_git_repo();
+        fs::write(
+            repo.path().join(".env"),
+            format!("CUSTOM_API_KEY={GENERIC_SECRET}\n"),
+        )
+        .unwrap();
+        run_git(repo.path(), &["add", ".env"]);
+
+        let mut out = Vec::new();
+        let code =
+            run_scan_in(repo.path(), Vec::new(), Some(FailOn::High), true, &mut out).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        assert_eq!(code, 1);
+        assert!(output.contains("[HIGH]"), "output: {output}");
+        assert!(output.contains("[git-tracked]"), "output: {output}");
+        assert!(output.contains("CUSTOM_API_KEY"), "output: {output}");
+        assert!(
+            !output.contains(GENERIC_SECRET),
+            "raw secret leaked: {output}"
+        );
+    }
+
+    #[test]
+    fn staged_scan_detects_type_changed_file() {
+        let repo = init_git_repo();
+        let blob = git_output(repo.path(), &["hash-object", "-w", "README.md"]);
+        let cacheinfo = format!("120000,{},.env", blob.trim());
+        run_git(
+            repo.path(),
+            &["update-index", "--add", "--cacheinfo", &cacheinfo],
+        );
+        run_git(repo.path(), &["commit", "-q", "-m", "track symlink"]);
+
+        fs::write(
+            repo.path().join(".env"),
+            format!("CUSTOM_API_KEY={GENERIC_SECRET}\n"),
+        )
+        .unwrap();
+        run_git(repo.path(), &["add", ".env"]);
+
+        let mut out = Vec::new();
+        let code =
+            run_scan_in(repo.path(), Vec::new(), Some(FailOn::High), true, &mut out).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        assert_eq!(code, 1);
+        assert!(output.contains(".env:1"), "output: {output}");
+        assert!(
+            !output.contains(GENERIC_SECRET),
+            "raw secret leaked: {output}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_tempdir_is_private_to_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = staged_tempdir().unwrap();
+        let mode = fs::metadata(temp.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
     }
 
     #[test]
