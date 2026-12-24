@@ -2,6 +2,7 @@
 //! memory, manages keyring entries, and runs masked secret scans.
 
 mod env;
+mod mcp;
 mod scan;
 mod tty;
 
@@ -60,6 +61,8 @@ enum Commands {
         #[arg(long)]
         staged: bool,
     },
+    /// Run a stdio MCP server exposing the secret scanner as a tool.
+    Mcp,
 }
 
 fn main() {
@@ -104,6 +107,10 @@ fn dispatch(command: Commands) -> Result<i32, Box<dyn std::error::Error>> {
                 Ok(2)
             }
         },
+        Commands::Mcp => {
+            mcp::serve_stdio()?;
+            Ok(0)
+        }
     }
 }
 
@@ -400,6 +407,12 @@ mod tests {
                 assert!(staged);
             }
             other => panic!("expected Scan, got {other:?}"),
+        }
+
+        let mcp_cli = Cli::try_parse_from(["akv", "mcp"]).unwrap();
+        match mcp_cli.command {
+            Commands::Mcp => {}
+            other => panic!("expected Mcp, got {other:?}"),
         }
     }
 
