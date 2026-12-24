@@ -65,6 +65,12 @@ fn evaluate(tool_name: &str, tool_input: &Map<String, Value>) -> Result<Decision
             Ok(check_file_path(Path::new(path)))
         }
         "Grep" | "Glob" => {
+            if tool_name == "Grep"
+                && let Some(glob) = optional_string(tool_input, "glob")?
+                && is_secret_file_path(Path::new(glob))
+            {
+                return Ok(Decision::Block(BLOCKED_FILE));
+            }
             let Some(path) = optional_string(tool_input, "path")? else {
                 return Ok(Decision::Allow);
             };
@@ -115,7 +121,11 @@ fn is_private_key_path(path: &Path) -> bool {
     if name.ends_with(".pub") {
         return false;
     }
-    if name.starts_with("id_") {
+    let standard_key = matches!(
+        name,
+        "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" | "id_ecdsa_sk" | "id_ed25519_sk"
+    );
+    if standard_key || (name.starts_with("id_") && has_ancestor_directory(path, ".ssh")) {
         return true;
     }
     if name == "credentials" && has_ancestor_directory(path, ".aws") {
@@ -343,6 +353,111 @@ mod tests {
         let (code, stderr) = run("not json");
         assert_eq!(code, 2);
         assert_eq!(stderr.trim(), "akv hook: invalid input");
+    }
+
+    #[test]
+    fn blocks_grep_globs_targeting_secret_files() {
+        for glob in [".env*", "**/*.pem", "**/.env.local", "**/id_rsa"] {
+            let input = serde_json::json!({
+                "tool_name": "Grep",
+                "tool_input": {
+                    "pattern": "SECRET",
+                    "path": ".",
+                    "glob": glob,
+                },
+            })
+            .to_string();
+            let (code, stderr) = run(&input);
+            assert_eq!(code, 2, "Grep glob {glob:?} should be blocked");
+            assert!(
+                stderr.starts_with("akv hook: "),
+                "stderr should contain a hook reason: {stderr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_safe_grep_globs_and_glob_tool_patterns() {
+        for glob in ["*.rs", ".env.example", "src/**/*.ts"] {
+            let input = serde_json::json!({
+                "tool_name": "Grep",
+                "tool_input": {
+                    "pattern": "SECRET",
+                    "path": ".",
+                    "glob": glob,
+                },
+            })
+            .to_string();
+            let (code, stderr) = run(&input);
+            assert_eq!(code, 0, "Grep glob {glob:?} should be allowed");
+            assert!(
+                stderr.is_empty(),
+                "allowed call wrote to stderr: {stderr:?}"
+            );
+        }
+
+        let glob_tool = serde_json::json!({
+            "tool_name": "Glob",
+            "tool_input": {
+                "pattern": ".env*",
+                "path": ".",
+            },
+        })
+        .to_string();
+        let (code, stderr) = run(&glob_tool);
+        assert_eq!(code, 0, "Glob only lists names and should be allowed");
+        assert!(
+            stderr.is_empty(),
+            "allowed call wrote to stderr: {stderr:?}"
+        );
+    }
+
+    #[test]
+    fn allows_non_key_id_prefixes_in_file_and_shell_tools() {
+        for path in ["src/id_generator.rs", "tests/id_generator_test.rs"] {
+            let (code, stderr) = run(&file_call("Read", "file_path", path));
+            assert_eq!(code, 0, "Read {path} should be allowed");
+            assert!(
+                stderr.is_empty(),
+                "allowed call wrote to stderr: {stderr:?}"
+            );
+        }
+
+        for command in ["pytest -k id_lookup", "grep -R id_lookup src"] {
+            let (code, stderr) = run(&shell_call(command));
+            assert_eq!(code, 0, "command {command:?} should be allowed");
+            assert!(
+                stderr.is_empty(),
+                "allowed call wrote to stderr: {stderr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn still_blocks_standard_ssh_key_names_and_custom_ids_under_ssh() {
+        for path in [
+            "id_rsa",
+            "id_dsa",
+            "id_ecdsa",
+            "id_ed25519",
+            "id_ecdsa_sk",
+            "id_ed25519_sk",
+            "/home/user/.ssh/id_custom",
+        ] {
+            let (code, stderr) = run(&file_call("Read", "file_path", path));
+            assert_eq!(code, 2, "Read {path} should be blocked");
+            assert!(
+                stderr.starts_with("akv hook: "),
+                "stderr should contain a hook reason: {stderr:?}"
+            );
+        }
+
+        let (code, stderr) = run(&shell_call("cat ~/.ssh/id_custom"));
+        assert_eq!(code, 2, "custom id under .ssh should be blocked");
+        assert!(
+            stderr.starts_with("akv hook: "),
+            "stderr should contain a hook reason: {stderr:?}"
+        );
     }
 
     #[test]

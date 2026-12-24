@@ -178,7 +178,7 @@ Add a Claude Code `PreToolUse` hook to `~/.claude/settings.json`:
 
 `akv hook pre-tool-use` reads the hook payload from stdin. It exits `2` with an `akv hook: ...` reason on stderr when a file tool targets an env or private key file, or when a `Bash` command references one (for example `.env`, `.env.local`, `.env.bak`, `id_rsa`, `id_ed25519`, or `.pem`); safe files such as `.env.example` are allowed. Malformed input also exits `2`.
 
-This hook is best-effort: it only inspects the tool input it receives, and a shell command can bypass it (for example by constructing a filename at runtime or running a script). `akv` never edits user settings automatically. Keep OS filesystem permissions and `akv scan` checks in place.
+This hook is best-effort: it only inspects the tool input it receives, and a shell command can bypass it (for example by constructing a filename at runtime or running a script). `akv` never edits user settings automatically. If Claude Code cannot find `akv`, the tool call goes ahead unprotected because only exit code `2` blocks; use the full path to `akv` in the hook config to avoid that. Keep OS filesystem permissions and `akv scan` checks in place.
 
 ## Security invariant
 
