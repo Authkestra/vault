@@ -6,6 +6,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   Finding,
@@ -60,6 +61,7 @@ export default function App() {
     detail?: string;
   }>({ status: "checking" });
   const [homeDir, setHomeDir] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   const [pendingMetadata, setPendingMetadata] = useState<
     PendingMetadataRecovery[]
   >([]);
@@ -85,6 +87,16 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    getVersion()
+      .then((version) => {
+        if (!cancelled && version) {
+          setAppVersion(version);
+        }
+      })
+      .catch(() => {
+        // Non-Tauri browser preview falls back to omitting the version suffix.
+      });
+
     invoke<string | null>("get_home_dir")
       .then((resolved) => {
         if (!cancelled && resolved) {
@@ -697,7 +709,7 @@ export default function App() {
         </div>
         <span className="font-mono tabular-nums text-[#666d7d]">
           {findings.length} finding{findings.length === 1 ? "" : "s"} · akv
-          v0.1.0
+          {appVersion ? ` v${appVersion}` : ""}
         </span>
       </footer>
     </div>

@@ -1,5 +1,6 @@
 ---
 import Icon from './Icon.astro';
+import { AKV_TAG } from '../lib/version';
 
 const RELEASES_URL = 'https://github.com/Authkestra/vault/releases';
 
@@ -24,14 +25,15 @@ const chapters = [
           href={RELEASES_URL}
           target="_blank"
           rel="noopener noreferrer"
+          data-fallback-tag={AKV_TAG}
         >
           <Icon name="download" size={16} />
-          <span id="hero-download-label">Download v0.2.0</span>
+          <span id="hero-download-label">Download {AKV_TAG}</span>
         </a>
         <a class="btn-secondary" href="#download">All platforms &amp; SHA256SUMS</a>
       </div>
 
-      <p id="hero-meta-line" class="meta-line tabular">v0.2.0 · Linux, macOS, Windows · Local-only · Zero telemetry</p>
+      <p id="hero-meta-line" class="meta-line tabular">{AKV_TAG} · Linux, macOS, Windows · Local-only · Zero telemetry</p>
     </div>
 
     <div class="demo-frame" data-active-chapter="scan">
@@ -106,6 +108,7 @@ const chapters = [
   const dlBtn = document.getElementById('hero-download-btn') as HTMLAnchorElement | null;
   const dlLabel = document.getElementById('hero-download-label');
   const heroMetaLine = document.getElementById('hero-meta-line');
+  const fallbackTag = dlBtn?.dataset.fallbackTag || 'v0.2.1';
   const ua = navigator.userAgent.toLowerCase();
   const SAFE_TAG = /^v?[0-9A-Za-z._-]+$/;
 
@@ -147,7 +150,7 @@ const chapters = [
         matcher: (n) => n.endsWith('.deb'),
       };
     }
-    return { label: 'Download v0.2.0', matcher: null };
+    return { label: `Download ${fallbackTag}`, matcher: null };
   }
 
   resolvePlatformTarget().then(({ label: targetLabel, matcher: assetMatcher }) => {
@@ -166,8 +169,8 @@ const chapters = [
         if (tag && heroMetaLine) {
           heroMetaLine.textContent = `${tag} · Linux, macOS, Windows · Local-only · Zero telemetry`;
         }
-        if (dlLabel && tag && targetLabel.includes('v0.2.0')) {
-          dlLabel.textContent = targetLabel.replace('v0.2.0', tag);
+        if (dlLabel && tag && targetLabel.includes(fallbackTag)) {
+          dlLabel.textContent = targetLabel.replace(fallbackTag, tag);
         }
         if (!dlBtn) return;
         if (assetMatcher && Array.isArray(release.assets)) {

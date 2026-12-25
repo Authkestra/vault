@@ -1,5 +1,6 @@
 ---
 import Icon from './Icon.astro';
+import { AKV_TAG, AKV_VERSION, AKV_VERSION_REGEX } from '../lib/version';
 
 const RELEASES_URL = 'https://github.com/Authkestra/vault/releases';
 
@@ -12,12 +13,12 @@ const platforms = [
       { name: 'Debian / Ubuntu (.deb)', match: '.deb', meta: 'Desktop app + /usr/bin/akv + libsecret deps' },
       { name: 'Fedora / RHEL (.rpm)', match: '.rpm', meta: 'Desktop app + /usr/bin/akv' },
       { name: 'AppImage (.AppImage)', match: '.AppImage', meta: 'Portable desktop binary' },
-      { name: 'CLI only (.tar.gz)', match: 'x86_64-unknown-linux-gnu.tar.gz', meta: 'akv-v0.2.0-x86_64-unknown-linux-gnu.tar.gz', showAssetName: true },
+      { name: 'CLI only (.tar.gz)', match: 'x86_64-unknown-linux-gnu.tar.gz', meta: `akv-${AKV_TAG}-x86_64-unknown-linux-gnu.tar.gz`, showAssetName: true },
     ],
     commands: [
       {
         label: 'Verify and install on Debian / Ubuntu',
-        cmd: `grep -E "  akv_0\\.2\\.0_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./akv_0.2.0_amd64.deb`,
+        cmd: `grep -E "  akv_${AKV_VERSION_REGEX}_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./akv_${AKV_VERSION}_amd64.deb`,
       },
     ],
   },
@@ -28,13 +29,13 @@ const platforms = [
     artifacts: [
       { name: 'Apple Silicon (.dmg)', match: 'aarch64.dmg', meta: 'macOS arm64 desktop bundle' },
       { name: 'Intel (.dmg)', match: 'x64.dmg', meta: 'macOS x86_64 desktop bundle' },
-      { name: 'CLI arm64 (.tar.gz)', match: 'aarch64-apple-darwin.tar.gz', meta: 'akv-v0.2.0-aarch64-apple-darwin.tar.gz', showAssetName: true },
-      { name: 'CLI x86_64 (.tar.gz)', match: 'x86_64-apple-darwin.tar.gz', meta: 'akv-v0.2.0-x86_64-apple-darwin.tar.gz', showAssetName: true },
+      { name: 'CLI arm64 (.tar.gz)', match: 'aarch64-apple-darwin.tar.gz', meta: `akv-${AKV_TAG}-aarch64-apple-darwin.tar.gz`, showAssetName: true },
+      { name: 'CLI x86_64 (.tar.gz)', match: 'x86_64-apple-darwin.tar.gz', meta: `akv-${AKV_TAG}-x86_64-apple-darwin.tar.gz`, showAssetName: true },
     ],
     commands: [
       {
         label: 'Verify on macOS',
-        cmd: `grep -E "  akv-v0\\.2\\.0-aarch64-apple-darwin\\.tar\\.gz$" SHA256SUMS.txt | shasum -a 256 -c -`,
+        cmd: `grep -E "  akv-v${AKV_VERSION_REGEX}-aarch64-apple-darwin\\.tar\\.gz$" SHA256SUMS.txt | shasum -a 256 -c -`,
       },
     ],
   },
@@ -45,12 +46,12 @@ const platforms = [
     artifacts: [
       { name: 'MSI installer (.msi)', match: '.msi', meta: 'Windows x86_64 desktop installer' },
       { name: 'EXE setup (.exe)', match: '.exe', meta: 'Windows x86_64 setup executable' },
-      { name: 'CLI x86_64 (.zip)', match: 'x86_64-pc-windows-msvc.zip', meta: 'akv-v0.2.0-x86_64-pc-windows-msvc.zip', showAssetName: true },
+      { name: 'CLI x86_64 (.zip)', match: 'x86_64-pc-windows-msvc.zip', meta: `akv-${AKV_TAG}-x86_64-pc-windows-msvc.zip`, showAssetName: true },
     ],
     commands: [
       {
         label: 'Verify on PowerShell',
-        cmd: `Get-FileHash .\\akv-v0.2.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
+        cmd: `Get-FileHash .\\akv-${AKV_TAG}-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
       },
     ],
   },
@@ -90,7 +91,7 @@ cd apps/desktop && npm ci && npm run tauri dev`,
 <section id="download" class="download-section" aria-labelledby="download-heading">
   <div class="container">
     <div class="section-head">
-      <h2 id="download-heading">Download akv v0.2.0</h2>
+      <h2 id="download-heading">Download akv {AKV_TAG}</h2>
       <p>
         Grab the installer for your OS from <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">GitHub Releases</a> and verify its checksum against <code>SHA256SUMS.txt</code> before installing.
       </p>

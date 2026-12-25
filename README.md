@@ -16,9 +16,9 @@ Download the installers and CLI archives for your platform from [GitHub Releases
 
 ```sh
 # Linux (replace with the downloaded filename)
-grep -E "  akv_0\.1\.0_amd64\.deb$" SHA256SUMS.txt | sha256sum -c -
+grep -E "  akv_0\.2\.1_amd64\.deb$" SHA256SUMS.txt | sha256sum -c -
 # macOS
-grep -E "  akv-v0\.1\.0-aarch64-apple-darwin\.tar\.gz$" SHA256SUMS.txt | shasum -a 256 -c -
+grep -E "  akv-v0\.2\.1-aarch64-apple-darwin\.tar\.gz$" SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
 Confirm the command prints `<filename>: OK` for every file you downloaded. Missing manifest entries cause `sha256sum` / `shasum` to exit non-zero.

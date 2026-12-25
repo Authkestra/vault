@@ -3,6 +3,7 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import '../styles/tokens.css';
 import '../styles/global.css';
+import { AKV_VERSION } from '../lib/version';
 
 interface Props {
   title?: string;
@@ -28,7 +29,7 @@ const structuredData = {
       applicationCategory: 'DeveloperApplication',
       applicationSubCategory: 'SecurityApplication',
       operatingSystem: 'Linux, macOS, Windows',
-      softwareVersion: '0.2.0',
+      softwareVersion: AKV_VERSION,
       description,
       url: 'https://akv.authkestra.com/',
       downloadUrl: 'https://github.com/Authkestra/vault/releases',
