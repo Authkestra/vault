@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
+import { AKV_TAG } from '../lib/version';
 
-const LLMS_TXT = `# akv (Authkestra Vault) v0.2.0
+const LLMS_TXT = `# akv (Authkestra Vault) ${AKV_TAG}
 
 > Local-first secret scanner, OS keyring vault manager, and in-memory env runner.
 
@@ -15,7 +16,7 @@ const LLMS_TXT = `# akv (Authkestra Vault) v0.2.0
 
 - \`crates/authkestra-vault-core\`: Scans \`.env\`, \`.mcp.json\`, \`claude_desktop_config.json\`, \`.claude/settings.json\`, AWS credentials, SSH private keys, and structured configs. Skips dependency/build/cache directories, binary files, and files over 1 MiB.
 - \`apps/desktop\`: Tauri v2 desktop app backed by Secret Service (Linux), Keychain (macOS), and Credential Manager (Windows).
-- \`crates/akv-cli\`: CLI binary (\`scan\`, \`set\`, \`delete\`, \`run\`) resolving \`keyring://<service>/<account>\` and \`akv://<service>/<account>\` references in memory.
+- \`crates/akv-cli\`: CLI binary (\`scan\`, \`set\`, \`delete\`, \`run\`, \`mcp\`, \`hook pre-tool-use\`) resolving \`keyring://<service>/<account>\` and \`akv://<service>/<account>\` references in memory.
 
 ## CLI Quickstart
 

@@ -18,6 +18,9 @@ on:
       SIGNPATH_API_TOKEN:
         description: 'SignPath API token for Windows code signing (optional when release signing is disabled)'
         required: false
+      PACKAGING_TOKEN:
+        description: 'GitHub token with contents:write on Authkestra/homebrew-tap and Authkestra/scoop-bucket (optional)'
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -651,3 +654,84 @@ jobs:
           gh release edit "$TARGET_TAG" \
             --repo "${{ github.repository }}" \
             --draft=false
+
+  update-packaging:
+    name: Update Homebrew and Scoop manifests
+    if: needs.verify.outputs.is_release == 'true' && needs.verify.outputs.should_publish == 'true'
+    needs: [verify, checksums]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download SHA256SUMS.txt and generate manifests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          gh release download "$TARGET_TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern SHA256SUMS.txt \
+            --clobber
+          node scripts/generate-packaging.mjs \
+            --version "${TARGET_TAG#v}" \
+            --checksums SHA256SUMS.txt \
+            --homebrew-out dist-packaging/homebrew/akv.rb \
+            --scoop-out dist-packaging/scoop/akv.json
+
+      - name: Upload generated packaging manifests
+        uses: actions/upload-artifact@v7
+        with:
+          name: akv-packaging-${{ needs.verify.outputs.tag }}
+          retention-days: 30
+          path: dist-packaging
+
+      - name: Publish manifests to Homebrew tap and Scoop bucket
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PACKAGING_TOKEN }}
+          TARGET_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::notice::PACKAGING_TOKEN is not set; skipping push to Authkestra/homebrew-tap and Authkestra/scoop-bucket."
+            exit 0
+          fi
+
+          gh auth setup-git
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          publish_manifest() {
+            local repo="$1"
+            local src="$2"
+            local dest_rel="$3"
+            local clone_dir="$workdir/${repo##*/}"
+
+            gh repo clone "$repo" "$clone_dir" -- --depth 1
+            mkdir -p "$clone_dir/$(dirname "$dest_rel")"
+            cp "$src" "$clone_dir/$dest_rel"
+
+            (
+              cd "$clone_dir"
+              if [ -z "$(git status --porcelain)" ]; then
+                echo "$repo ($dest_rel) is already up to date for $TARGET_TAG."
+                exit 0
+              fi
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add "$dest_rel"
+              git commit -m "akv ${TARGET_TAG#v}"
+              git push
+            )
+          }
+
+          publish_manifest "Authkestra/homebrew-tap" "dist-packaging/homebrew/akv.rb" "Formula/akv.rb"
+          publish_manifest "Authkestra/scoop-bucket" "dist-packaging/scoop/akv.json" "bucket/akv.json"
