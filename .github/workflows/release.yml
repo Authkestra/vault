@@ -14,6 +14,10 @@ on:
         required: false
         type: boolean
         default: true
+    secrets:
+      SIGNPATH_API_TOKEN:
+        description: 'SignPath API token for Windows code signing (optional when release signing is disabled)'
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -116,7 +120,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          release_id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(.tag_name == "'"$TARGET_TAG"'")][0].id // empty')
+          release_info=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(.tag_name == "'"$TARGET_TAG"'")][0] | if . then "\(.id) \(.draft)" else "" end')
+          release_id=""
+          if [ -n "$release_info" ]; then
+            read -r release_id is_draft <<< "$release_info"
+            if [ "$is_draft" != "true" ]; then
+              echo "Release $TARGET_TAG is already published; refusing to overwrite published release assets." >&2
+              exit 1
+            fi
+          fi
           if [ -z "$release_id" ]; then
             gh release create "$TARGET_TAG" \
               --repo "${GITHUB_REPOSITORY}" \
