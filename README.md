@@ -39,6 +39,12 @@ Install the desktop bundle (`.dmg` on macOS, `.msi` or `.exe` on Windows), then 
 - macOS x86_64: `akv-<tag>-x86_64-apple-darwin.tar.gz`
 - Windows x86_64: `akv-<tag>-x86_64-pc-windows-msvc.zip`
 
+### Code signing
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+SignPath Foundation approval for Windows release artifacts (`.msi`, `-setup.exe`, and `akv.exe`) is currently in progress. See [`CODE_SIGNING.md`](CODE_SIGNING.md) for artifact scope, build provenance, team roles, privacy details, and reporting instructions.
+
 ### Install the CLI with cargo-binstall
 
 `akv-cli` is not published to crates.io, so install it from the repository with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall):

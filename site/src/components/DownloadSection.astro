@@ -149,11 +149,16 @@ cd apps/desktop && npm ci && npm run tauri dev`,
     <div class="license-strip">
       <div>
         <strong>Apache-2.0 license</strong>
-        <p>The entire repository (<code>crates/authkestra-vault-core</code>, <code>crates/akv-cli</code>, and <code>apps/desktop</code>) is open source under the <code>Apache-2.0</code> license.</p>
+        <p>The entire repository (<code>crates/authkestra-vault-core</code>, <code>crates/akv-cli</code>, and <code>apps/desktop</code>) is open source under the <code>Apache-2.0</code> license. Windows code signing via SignPath.io / SignPath Foundation is in progress.</p>
       </div>
-      <a href="https://github.com/Authkestra/vault/blob/master/LICENSE" target="_blank" rel="noopener noreferrer" class="license-link">
-        Read LICENSE
-      </a>
+      <div class="license-links">
+        <a href="https://github.com/Authkestra/vault/blob/master/LICENSE" target="_blank" rel="noopener noreferrer" class="license-link">
+          Read LICENSE
+        </a>
+        <a href="https://github.com/Authkestra/vault/blob/master/CODE_SIGNING.md" target="_blank" rel="noopener noreferrer" class="license-link">
+          Code signing policy
+        </a>
+      </div>
     </div>
   </div>
 </section>
@@ -523,6 +528,13 @@ cd apps/desktop && npm ci && npm run tauri dev`,
   .license-strip code {
     color: var(--akv-text-primary);
     font-size: 0.95em;
+  }
+
+  .license-links {
+    display: flex;
+    align-items: center;
+    gap: var(--space-5);
+    flex-wrap: wrap;
   }
 
   .license-link {

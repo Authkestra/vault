@@ -203,24 +203,14 @@ jobs:
           tar -czf "$archive" -C "$(dirname "${{ matrix.cli_bin }}")" "$(basename "${{ matrix.cli_bin }}")"
           echo "archive_path=$archive" >> "$GITHUB_OUTPUT"
 
-      - name: Package akv CLI (Windows)
-        id: package_cli_windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
-          $archive = "dist-cli/akv-$env:ASSET_TAG-${{ matrix.target }}.zip"
-          Compress-Archive -Path "${{ matrix.cli_bin }}" -DestinationPath $archive -Force
-          "archive_path=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-
       - name: Build and upload installers to draft release
         id: tauri_release
-        if: needs.verify.outputs.is_release == 'true'
+        if: needs.verify.outputs.is_release == 'true' && runner.os != 'Windows'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signing: enable once certificates exist (unsigned builds trigger
-          # SmartScreen / Gatekeeper warnings, which is poor for a security tool).
+          # Gatekeeper / SmartScreen warnings, which is poor for a security tool).
           # macOS (Developer ID + notarization):
           # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -228,9 +218,9 @@ jobs:
           # APPLE_ID: ${{ secrets.APPLE_ID }}
           # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Windows (Authenticode / Azure Trusted Signing): configure
-          # bundle.windows.signCommand or certificateThumbprint / timestampUrl
-          # and pass certificate secrets here.
+          # Windows signing runs in a separate single-pass SignPath step below
+          # (gated by SIGNPATH_ORGANIZATION_ID / SIGNPATH_API_TOKEN /
+          # SIGNPATH_RELEASE_SIGNING_ENABLED). See CODE_SIGNING.md.
         with:
           projectPath: apps/desktop
           releaseId: ${{ needs.verify.outputs.release_id }}
@@ -238,9 +228,9 @@ jobs:
           retryAttempts: 3
           args: ${{ matrix.args }}
 
-      - name: Build desktop bundles (dry run)
-        id: tauri_dry_run
-        if: needs.verify.outputs.is_release != 'true'
+      - name: Build desktop bundles (dry run or Windows)
+        id: tauri_build_only
+        if: needs.verify.outputs.is_release != 'true' || runner.os == 'Windows'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -248,11 +238,171 @@ jobs:
           projectPath: apps/desktop
           args: ${{ matrix.args }}
 
+      - name: Resolve Windows signing mode
+        id: signpath_meta
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          IS_RELEASE: ${{ needs.verify.outputs.is_release }}
+          SIGNPATH_ORG_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          SIGNPATH_RELEASE_ENABLED: ${{ vars.SIGNPATH_RELEASE_SIGNING_ENABLED }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          project_slug="${SIGNPATH_PROJECT:-vault}"
+          artifact_configuration_slug="${SIGNPATH_ARTIFACT_CONFIG:-windows-release}"
+          should_sign=false
+          policy_slug=""
+
+          if [ "$IS_RELEASE" = "true" ]; then
+            if [ "$SIGNPATH_RELEASE_ENABLED" = "true" ]; then
+              if [ -z "$SIGNPATH_ORG_ID" ] || [ -z "$SIGNPATH_API_TOKEN" ]; then
+                echo "SIGNPATH_RELEASE_SIGNING_ENABLED is true, but SIGNPATH_ORGANIZATION_ID or SIGNPATH_API_TOKEN is missing." >&2
+                exit 1
+              fi
+              should_sign=true
+              policy_slug="release-signing"
+            fi
+          elif [ -n "$SIGNPATH_ORG_ID" ] && [ -n "$SIGNPATH_API_TOKEN" ]; then
+            should_sign=true
+            policy_slug="test-signing"
+          fi
+
+          echo "should_sign=$should_sign policy_slug=${policy_slug:-<none>} project_slug=$project_slug artifact_configuration_slug=$artifact_configuration_slug"
+          {
+            echo "should_sign=$should_sign"
+            echo "policy_slug=$policy_slug"
+            echo "project_slug=$project_slug"
+            echo "artifact_configuration_slug=$artifact_configuration_slug"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Stage unsigned Windows files for SignPath
+        if: runner.os == 'Windows' && steps.signpath_meta.outputs.should_sign == 'true'
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri_build_only.outputs.artifactPaths }}
+          CLI_BIN: ${{ matrix.cli_bin }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const raw = process.env.ARTIFACT_PATHS || "[]";
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) {
+              console.error("ARTIFACT_PATHS must be a JSON array");
+              process.exit(1);
+            }
+            const installers = parsed.filter((p) => fs.existsSync(p) && fs.statSync(p).isFile());
+            if (installers.length === 0) {
+              console.error("No Windows installer files found in ARTIFACT_PATHS");
+              process.exit(1);
+            }
+            const cliBin = process.env.CLI_BIN;
+            if (!cliBin || !fs.existsSync(cliBin) || !fs.statSync(cliBin).isFile()) {
+              console.error("CLI_BIN missing or not a file:", cliBin);
+              process.exit(1);
+            }
+            const stageDir = "signpath-unsigned";
+            const stageCliDir = path.join(stageDir, "cli");
+            fs.rmSync(stageDir, { recursive: true, force: true });
+            fs.mkdirSync(stageCliDir, { recursive: true });
+            const seen = new Set();
+            for (const src of installers) {
+              const name = path.basename(src);
+              if (seen.has(name)) {
+                console.error("Duplicate installer basename:", name);
+                process.exit(1);
+              }
+              seen.add(name);
+              fs.copyFileSync(src, path.join(stageDir, name));
+              console.log("Staged installer:", name);
+            }
+            fs.copyFileSync(cliBin, path.join(stageCliDir, "akv.exe"));
+            console.log("Staged CLI: cli/akv.exe");
+          '
+
+      - name: Upload unsigned Windows artifact for SignPath
+        id: upload_unsigned_windows
+        if: runner.os == 'Windows' && steps.signpath_meta.outputs.should_sign == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: signpath-unsigned-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 1
+          path: signpath-unsigned
+
+      - name: Sign Windows artifacts with SignPath
+        id: signpath_sign
+        if: runner.os == 'Windows' && steps.signpath_meta.outputs.should_sign == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ steps.signpath_meta.outputs.project_slug }}
+          signing-policy-slug: ${{ steps.signpath_meta.outputs.policy_slug }}
+          artifact-configuration-slug: ${{ steps.signpath_meta.outputs.artifact_configuration_slug }}
+          github-artifact-id: ${{ steps.upload_unsigned_windows.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signpath-signed
+
+      - name: Verify signed Windows artifacts
+        id: signed_windows
+        if: runner.os == 'Windows' && steps.signpath_meta.outputs.should_sign == 'true'
+        shell: pwsh
+        env:
+          POLICY_SLUG: ${{ steps.signpath_meta.outputs.policy_slug }}
+        run: |
+          $signedRoot = (Resolve-Path 'signpath-signed').Path
+          $signedCli = Join-Path $signedRoot 'cli\akv.exe'
+          if (-not (Test-Path -Path $signedCli -PathType Leaf)) {
+            throw "Missing signed CLI binary at $signedCli"
+          }
+          $stagedInstallers = Get-ChildItem -Path 'signpath-unsigned' -File | Sort-Object Name
+          if ($stagedInstallers.Count -eq 0) {
+            throw "No staged installers found in signpath-unsigned"
+          }
+          $signedInstallers = @()
+          foreach ($item in $stagedInstallers) {
+            $signedPath = Join-Path $signedRoot $item.Name
+            if (-not (Test-Path -Path $signedPath -PathType Leaf)) {
+              throw "Missing signed installer at $signedPath"
+            }
+            $signedInstallers += $signedPath
+          }
+          $allToVerify = @($signedInstallers) + @($signedCli)
+          foreach ($file in $allToVerify) {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            $subject = if ($null -ne $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '<none>' }
+            Write-Host "$file -> Status=$($sig.Status) Subject=$subject"
+            if ($null -eq $sig.SignerCertificate -or $sig.Status -in @('NotSigned', 'HashMismatch')) {
+              throw "Authenticode signature check failed for ${file}: Status=$($sig.Status)"
+            }
+            if ($env:POLICY_SLUG -eq 'release-signing' -and $sig.Status -ne 'Valid') {
+              throw "Release Authenticode signature must be Valid for ${file}: Status=$($sig.Status)"
+            }
+          }
+          $artifactPathsJson = $signedInstallers | ConvertTo-Json -Compress -AsArray
+          "cli_bin=signpath-signed/cli/akv.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "artifact_paths=$artifactPathsJson" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Package akv CLI (Windows)
+        id: package_cli_windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CLI_BIN: ${{ steps.signed_windows.outputs.cli_bin || matrix.cli_bin }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-cli | Out-Null
+          $archive = "dist-cli/akv-$env:ASSET_TAG-${{ matrix.target }}.zip"
+          Compress-Archive -Path $env:CLI_BIN -DestinationPath $archive -Force
+          "archive_path=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Collect built artifacts
         id: artifacts
         shell: bash
         env:
-          ARTIFACT_PATHS: ${{ steps.tauri_release.outputs.artifactPaths || steps.tauri_dry_run.outputs.artifactPaths }}
+          ARTIFACT_PATHS: ${{ steps.signed_windows.outputs.artifact_paths || steps.tauri_release.outputs.artifactPaths || steps.tauri_build_only.outputs.artifactPaths }}
           CLI_ARCHIVE: ${{ steps.package_cli_unix.outputs.archive_path || steps.package_cli_windows.outputs.archive_path }}
         run: |
           node -e '
@@ -287,7 +437,8 @@ jobs:
               console.error("CLI_ARCHIVE missing or not a file:", cliArchive);
               process.exit(1);
             }
-            const files = [...new Set([...installers, normalize(cliArchive)])];
+            const uniqueInstallers = [...new Set(installers)];
+            const files = [...new Set([...uniqueInstallers, normalize(cliArchive)])];
             console.log("Collected artifacts:");
             for (const f of files) {
               console.log(" -", f);
@@ -297,8 +448,32 @@ jobs:
               console.error("GITHUB_OUTPUT is not set");
               process.exit(1);
             }
+            fs.appendFileSync(out, `installers<<EOF_INSTALLERS\n${uniqueInstallers.join("\n")}\nEOF_INSTALLERS\n`, "utf8");
             fs.appendFileSync(out, `files<<EOF_ARTIFACTS\n${files.join("\n")}\nEOF_ARTIFACTS\n`, "utf8");
           '
+
+      - name: Upload Windows installers to draft release
+        if: needs.verify.outputs.is_release == 'true' && runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INSTALLER_FILES: ${{ steps.artifacts.outputs.installers }}
+          TARGET_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          installers=()
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            if [ -n "$line" ]; then
+              installers+=("$line")
+            fi
+          done <<< "$INSTALLER_FILES"
+          if [ "${#installers[@]}" -eq 0 ]; then
+            echo "No Windows installers found to upload" >&2
+            exit 1
+          fi
+          gh release upload "$TARGET_TAG" "${installers[@]}" \
+            --repo "${{ github.repository }}" \
+            --clobber
 
       - name: Upload dry-run artifacts
         if: needs.verify.outputs.is_release != 'true'

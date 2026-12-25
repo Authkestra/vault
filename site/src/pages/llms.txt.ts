@@ -9,6 +9,7 @@ const LLMS_TXT = `# akv (Authkestra Vault) v0.2.0
 - Releases: https://github.com/Authkestra/vault/releases
 - Authkestra Org: https://authkestra.com/
 - License: Apache-2.0 (https://github.com/Authkestra/vault/blob/master/LICENSE)
+- Code Signing Policy: https://github.com/Authkestra/vault/blob/master/CODE_SIGNING.md
 
 ## Components
 
