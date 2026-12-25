@@ -21,7 +21,7 @@ pkg-fmt = "tgz"
 pkg-fmt = "zip"
 
 [dependencies]
-authkestra-vault-core = { version = "0.2.0", path = "../authkestra-vault-core" }
+authkestra-vault-core = { version = "0.2.1", path = "../authkestra-vault-core" }
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 serde_json.workspace = true
@@ -32,4 +32,4 @@ thiserror.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
-authkestra-vault-core = { version = "0.2.0", path = "../authkestra-vault-core", features = ["mock-keyring"] }
+authkestra-vault-core = { version = "0.2.1", path = "../authkestra-vault-core", features = ["mock-keyring"] }
