@@ -14,8 +14,12 @@ const platforms = [
       { name: 'AppImage (.AppImage)', match: '.AppImage', meta: 'Portable desktop binary' },
       { name: 'CLI only (.tar.gz)', match: 'x86_64-unknown-linux-gnu.tar.gz', meta: 'akv-v0.2.0-x86_64-unknown-linux-gnu.tar.gz', showAssetName: true },
     ],
-    verifyLabel: 'Verify and install on Debian / Ubuntu',
-    verifyCmd: `grep -E "  akv_0\\.2\\.0_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./akv_0.2.0_amd64.deb`,
+    commands: [
+      {
+        label: 'Verify and install on Debian / Ubuntu',
+        cmd: `grep -E "  akv_0\\.2\\.0_amd64\\.deb$" SHA256SUMS.txt | sha256sum -c - && sudo apt install ./akv_0.2.0_amd64.deb`,
+      },
+    ],
   },
   {
     id: 'macos',
@@ -27,8 +31,12 @@ const platforms = [
       { name: 'CLI arm64 (.tar.gz)', match: 'aarch64-apple-darwin.tar.gz', meta: 'akv-v0.2.0-aarch64-apple-darwin.tar.gz', showAssetName: true },
       { name: 'CLI x86_64 (.tar.gz)', match: 'x86_64-apple-darwin.tar.gz', meta: 'akv-v0.2.0-x86_64-apple-darwin.tar.gz', showAssetName: true },
     ],
-    verifyLabel: 'Verify on macOS',
-    verifyCmd: `grep -E "  akv-v0\\.2\\.0-aarch64-apple-darwin\\.tar\\.gz$" SHA256SUMS.txt | shasum -a 256 -c -`,
+    commands: [
+      {
+        label: 'Verify on macOS',
+        cmd: `grep -E "  akv-v0\\.2\\.0-aarch64-apple-darwin\\.tar\\.gz$" SHA256SUMS.txt | shasum -a 256 -c -`,
+      },
+    ],
   },
   {
     id: 'windows',
@@ -39,34 +47,43 @@ const platforms = [
       { name: 'EXE setup (.exe)', match: '.exe', meta: 'Windows x86_64 setup executable' },
       { name: 'CLI x86_64 (.zip)', match: 'x86_64-pc-windows-msvc.zip', meta: 'akv-v0.2.0-x86_64-pc-windows-msvc.zip', showAssetName: true },
     ],
-    verifyLabel: 'Verify on PowerShell',
-    verifyCmd: `Get-FileHash .\\akv-v0.2.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
+    commands: [
+      {
+        label: 'Verify on PowerShell',
+        cmd: `Get-FileHash .\\akv-v0.2.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
+      },
+    ],
   },
   {
     id: 'cli',
     label: 'Package managers',
     summary: 'Install only the akv CLI with Homebrew (macOS, Linux x86_64), Scoop (Windows), or cargo-binstall (prebuilt binaries, all platforms). akv-cli is not published to crates.io.',
     artifacts: [],
-    verifyLabel: 'Install the CLI',
-    verifyCmd: `# Homebrew
-brew install authkestra/tap/akv
-
-# Scoop
-scoop bucket add authkestra https://github.com/Authkestra/scoop-bucket
-scoop install akv
-
-# cargo-binstall
-cargo binstall --git https://github.com/Authkestra/vault akv-cli`,
+    commands: [
+      { label: 'Homebrew (macOS and Linux)', cmd: 'brew install authkestra/tap/akv' },
+      {
+        label: 'Scoop (Windows)',
+        cmd: `scoop bucket add authkestra https://github.com/Authkestra/scoop-bucket\nscoop install akv`,
+      },
+      {
+        label: 'cargo-binstall (all platforms)',
+        cmd: 'cargo binstall --git https://github.com/Authkestra/vault akv-cli',
+      },
+    ],
   },
   {
     id: 'source',
     label: 'From source',
     summary: 'Requires Rust 1.89+, Node.js 22+, and native Tauri v2 OS libraries (libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, librsvg2-dev, patchelf, libxdo-dev on Debian/Ubuntu).',
     artifacts: [],
-    verifyLabel: 'Build CLI and run desktop dev mode',
-    verifyCmd: `git clone https://github.com/Authkestra/vault.git && cd vault
+    commands: [
+      {
+        label: 'Build CLI and run desktop dev mode',
+        cmd: `git clone https://github.com/Authkestra/vault.git && cd vault
 cargo install --path crates/akv-cli --locked
 cd apps/desktop && npm ci && npm run tauri dev`,
+      },
+    ],
   },
 ];
 ---
@@ -131,17 +148,21 @@ cd apps/desktop && npm ci && npm run tauri dev`,
             </ul>
           )}
 
-          <figure class="verify-box">
-            <div class="verify-bar">
-              <figcaption>{p.verifyLabel}</figcaption>
-              <button type="button" class="copy-btn" data-dl-copy={p.verifyCmd} aria-label={`Copy ${p.verifyLabel}`}>
-                <Icon name="copy" size={13} class="icon-copy" />
-                <Icon name="check" size={13} class="icon-check visually-hidden" />
-                <span class="label">Copy</span>
-              </button>
-            </div>
-            <pre><code data-verify-code>{p.verifyCmd}</code></pre>
-          </figure>
+          <div class="verify-stack">
+            {p.commands.map((c) => (
+              <figure class="verify-box">
+                <div class="verify-bar">
+                  <figcaption>{c.label}</figcaption>
+                  <button type="button" class="copy-btn" data-dl-copy={c.cmd} aria-label={`Copy ${c.label}`}>
+                    <Icon name="copy" size={13} class="icon-copy" />
+                    <Icon name="check" size={13} class="icon-check visually-hidden" />
+                    <span class="label">Copy</span>
+                  </button>
+                </div>
+                <pre><code data-verify-code>{c.cmd}</code></pre>
+              </figure>
+            ))}
+          </div>
         </div>
       ))}
     </div>
@@ -149,11 +170,16 @@ cd apps/desktop && npm ci && npm run tauri dev`,
     <div class="license-strip">
       <div>
         <strong>Apache-2.0 license</strong>
-        <p>The entire repository (<code>crates/authkestra-vault-core</code>, <code>crates/akv-cli</code>, and <code>apps/desktop</code>) is open source under the <code>Apache-2.0</code> license.</p>
+        <p>The entire repository (<code>crates/authkestra-vault-core</code>, <code>crates/akv-cli</code>, and <code>apps/desktop</code>) is open source under the <code>Apache-2.0</code> license. Windows code signing via SignPath.io / SignPath Foundation is in progress.</p>
       </div>
-      <a href="https://github.com/Authkestra/vault/blob/master/LICENSE" target="_blank" rel="noopener noreferrer" class="license-link">
-        Read LICENSE
-      </a>
+      <div class="license-links">
+        <a href="https://github.com/Authkestra/vault/blob/master/LICENSE" target="_blank" rel="noopener noreferrer" class="license-link">
+          Read LICENSE
+        </a>
+        <a href="https://github.com/Authkestra/vault/blob/master/CODE_SIGNING.md" target="_blank" rel="noopener noreferrer" class="license-link">
+          Code signing policy
+        </a>
+      </div>
     </div>
   </div>
 </section>
@@ -440,6 +466,12 @@ cd apps/desktop && npm ci && npm run tauri dev`,
     flex-shrink: 0;
   }
 
+  .verify-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
   .verify-box {
     margin: 0;
     border: 1px solid var(--akv-border);
@@ -523,6 +555,13 @@ cd apps/desktop && npm ci && npm run tauri dev`,
   .license-strip code {
     color: var(--akv-text-primary);
     font-size: 0.95em;
+  }
+
+  .license-links {
+    display: flex;
+    align-items: center;
+    gap: var(--space-5);
+    flex-wrap: wrap;
   }
 
   .license-link {
